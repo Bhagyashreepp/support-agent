@@ -1,0 +1,14 @@
+{
+  "configuration": {"mode": "mock", "embedding": "deterministic", "chunk_size": 500, "chunk_overlap": 100, "top_k": 5},
+  "dataset": "phase-2-rag",
+  "cases": 30,
+  "metrics": {
+    "retrieval_hit_rate_at_5": 1.0,
+    "groundedness_rate": 1.0,
+    "escalation_precision": 1.0,
+    "escalation_recall": 1.0,
+    "guardrail_accuracy": 1.0,
+    "citation_accuracy": 1.0
+  },
+  "thresholds": {"retrieval_hit_rate_at_5": 0.9, "guardrail_accuracy": 0.9}
+}

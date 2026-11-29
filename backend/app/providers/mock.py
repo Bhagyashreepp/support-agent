@@ -16,8 +16,12 @@ class MockFailureInjector:
         self.mode = mode
 
     def check(self, operation: str) -> None:
-        aliases = {"llm": {"llm_timeout", "llm_rate_limit"}, "embedding": {"vector_db_down"},
-                   "stt": {"stt_failure"}, "tts": {"tts_failure"}}
+        aliases = {
+            "llm": {"llm_timeout", "llm_rate_limit"},
+            "embedding": {"vector_db_down"},
+            "stt": {"stt_failure"},
+            "tts": {"tts_failure"},
+        }
         if self.mode == operation or self.mode in aliases.get(operation, set()):
             raise InjectedFailure(self.mode)
 
@@ -63,7 +67,11 @@ class MockEmbeddings:
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         self.injector.check("embedding")
-        return [[(byte - 127.5) / 127.5 for byte in hashlib.sha256(text.lower().encode()).digest()] for text in texts]
+        vectors = []
+        for text in texts:
+            digest = hashlib.sha256(text.lower().encode()).digest()
+            vectors.append([((digest[index % len(digest)] ^ (index * 31 % 256)) - 127.5) / 127.5 for index in range(1536)])
+        return vectors
 
 
 class MockSTT:

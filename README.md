@@ -37,9 +37,13 @@ The readiness response reports database, pgvector, provider, and `MOCK_LLM` stat
 
 ## RAG and chunking
 
-Policy ingestion is heading-aware and configured for 400–600-token chunks with 12% overlap. Section path, tier, effective version, and checksum metadata are retained. This is preferable to fixed character windows because policy headings are meaningful authorization boundaries. Retrieval combines metadata filtering and similarity; mock mode uses deterministic local scoring.
+The corpus contains 19 versioned policy documents across Free, Pro, Enterprise, and shared scopes. `make ingest` parses front matter, performs heading-aware recursive splitting at the configured 500/100 token size/overlap, embeds through the provider interface, and idempotently retains unchanged checksums. Section path, tier, effective/expiry dates, version, source, and chunk configuration are retained. The authenticated production entry point is `POST /api/v1/admin/policies/ingest` with `X-Admin-Token`; it upserts into PostgreSQL/pgvector. Mock mode maintains a deterministic local index and needs no provider key.
 
-Answers require both a confidence threshold and a separate verification pass. Low confidence, conflicting evidence, unsupported claims, legal/security/payment-card topics, and out-of-policy requests escalate. Baseline eval goals are hit-rate@5 ≥ 0.90 and guardrail behavior accuracy ≥ 0.90.
+Retrieval applies tier (`requested tier OR all`) and active-date filters before hybrid similarity scoring, returns five chunks with scores and document/section citation data, and supports an optional deterministic reranking toggle. The chunking comparison is recorded in [docs/chunking-experiments.md](docs/chunking-experiments.md); 300/50, 500/100, and 800/150 each achieved 1.000 hit-rate@5 on the current short-section corpus, with 500/100 selected for growth headroom.
+
+Answers require configurable retrieval confidence and a generator-independent groundedness pass. Separate modules detect out-of-scope requests and prompt injection, delimit all user/retrieved text as untrusted, and redact PII from logs/traces. Low confidence, conflicting evidence, unsupported claims, injection, or out-of-scope requests produce no answer; they emit an escalation with `handoff_summary` containing the summary, reason code, question, and retrieved context.
+
+`make eval` runs 30 deterministic cases covering normal, tier-edge, expired-policy, out-of-scope, and adversarial behavior. Mock baseline: hit-rate@5 **1.000**, groundedness **1.000**, escalation precision/recall **1.000/1.000**, guardrail accuracy **1.000**, and citation accuracy **1.000**. CI gates hit-rate@5 and guardrail accuracy at 0.90. Set `MOCK_LLM=false` and `OPENAI_API_KEY` to evaluate real `text-embedding-3-small` embeddings; reports are written under `backend/evals/reports`.
 
 ## Agent and tools
 

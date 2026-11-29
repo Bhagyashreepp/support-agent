@@ -1,5 +1,6 @@
 import asyncio
 import json
+import secrets
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -9,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.agent.state_machine import AgentRunner
 from app.core.config import Settings, get_settings
 from app.providers.mock import MockSTT, MockTTS
+from app.rag.ingest import ingest
 from app.rag.service import RAGService
 from app.services.store import store
 
@@ -51,8 +53,7 @@ async def create_session(settings: Settings = Depends(get_settings)) -> dict[str
 @router.get("/sessions/{session_id}")
 async def get_session(session_id: UUID, authorization: str | None = Header(None)) -> dict[str, object]:
     session = store.authorize(session_id, bearer(authorization))
-    return {"session_id": session.id, "messages": session.messages, "facts": session.facts,
-            "expires_at": session.expires_at}
+    return {"session_id": session.id, "messages": session.messages, "facts": session.facts, "expires_at": session.expires_at}
 
 
 @router.delete("/sessions/{session_id}", status_code=204)
@@ -63,21 +64,23 @@ async def delete_session(session_id: UUID, authorization: str | None = Header(No
 
 
 @router.post("/sessions/{session_id}/messages", status_code=202)
-async def message(session_id: UUID, body: MessageInput, background: BackgroundTasks,
-                  authorization: str | None = Header(None),
-                  settings: Settings = Depends(get_settings)) -> dict[str, UUID]:
+async def message(
+    session_id: UUID,
+    body: MessageInput,
+    background: BackgroundTasks,
+    authorization: str | None = Header(None),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, UUID]:
     session = store.authorize(session_id, bearer(authorization))
     interaction_id = uuid4()
-    session.messages.append({"id": str(uuid4()), "role": "user", "channel": body.channel,
-                             "content": body.content})
+    session.messages.append({"id": str(uuid4()), "role": "user", "channel": body.channel, "content": body.content})
     runner = AgentRunner(store, settings)
     background.add_task(runner.run, session_id, interaction_id, body.content, body.channel)
     return {"interaction_id": interaction_id}
 
 
 @router.get("/sessions/{session_id}/events")
-async def events(request: Request, session_id: UUID, token: str = Query(),
-                 after: int = Query(0, ge=0)) -> StreamingResponse:
+async def events(request: Request, session_id: UUID, token: str = Query(), after: int = Query(0, ge=0)) -> StreamingResponse:
     store.authorize(session_id, token)
     last_id = request.headers.get("last-event-id")
     cursor = int(last_id) if last_id and last_id.isdigit() else after
@@ -97,13 +100,13 @@ async def events(request: Request, session_id: UUID, token: str = Query(),
         finally:
             store.unsubscribe(session_id, queue)
 
-    return StreamingResponse(generate(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return StreamingResponse(
+        generate(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    )
 
 
 @router.post("/sessions/{session_id}/interactions/{interaction_id}/cancel", status_code=202)
-async def cancel(session_id: UUID, interaction_id: UUID,
-                 authorization: str | None = Header(None)) -> dict[str, str]:
+async def cancel(session_id: UUID, interaction_id: UUID, authorization: str | None = Header(None)) -> dict[str, str]:
     store.authorize(session_id, bearer(authorization))
     store.cancelled.add(interaction_id)
     return {"status": "cancelling"}
@@ -117,13 +120,30 @@ async def traces(session_id: UUID, authorization: str | None = Header(None)) -> 
 
 @router.get("/policies")
 async def policies() -> list[dict[str, object]]:
-    return [{"policy_id": chunk.policy_id, "chunk_id": chunk.chunk_id, "title": chunk.title,
-             "tier": chunk.tier, "source": chunk.source} for chunk in RAGService().chunks]
+    return [
+        {
+            "policy_id": chunk.policy_id,
+            "chunk_id": chunk.chunk_id,
+            "title": chunk.title,
+            "tier": chunk.tier,
+            "source": chunk.source,
+            "section": chunk.section_path,
+        }
+        for chunk in RAGService().chunks
+    ]
+
+
+@router.post("/admin/policies/ingest")
+async def ingest_policies(
+    x_admin_token: str | None = Header(None), settings: Settings = Depends(get_settings)
+) -> dict[str, object]:
+    if not x_admin_token or not secrets.compare_digest(x_admin_token, settings.admin_token):
+        raise HTTPException(401, "Invalid admin token")
+    return await ingest(settings, persist_database=True)
 
 
 @router.websocket("/sessions/{session_id}/voice")
-async def voice(websocket: WebSocket, session_id: UUID, token: str = Query(),
-                settings: Settings = Depends(get_settings)) -> None:
+async def voice(websocket: WebSocket, session_id: UUID, token: str = Query(), settings: Settings = Depends(get_settings)) -> None:
     try:
         store.authorize(session_id, token)
     except PermissionError:
@@ -132,8 +152,12 @@ async def voice(websocket: WebSocket, session_id: UUID, token: str = Query(),
     await websocket.accept()
     interaction_id = uuid4()
     voice_id = uuid4()
-    await websocket.send_json({"type": "voice_session_started", "payload": {
-        "voice_session_id": str(voice_id), "format": "pcm_s16le", "sample_rate": 16000}})
+    await websocket.send_json(
+        {
+            "type": "voice_session_started",
+            "payload": {"voice_session_id": str(voice_id), "format": "pcm_s16le", "sample_rate": 16000},
+        }
+    )
     audio = bytearray()
     try:
         while True:
@@ -144,17 +168,37 @@ async def voice(websocket: WebSocket, session_id: UUID, token: str = Query(),
             data = json.loads(packet.get("text", "{}"))
             if data.get("type") == "interrupt":
                 store.cancelled.add(interaction_id)
-                await websocket.send_json({"type": "voice_response_interrupted", "payload": {
-                    "message_id": data.get("message_id", "active"), "reason": "user_speech", "played_through_ms": 0}})
+                await websocket.send_json(
+                    {
+                        "type": "voice_response_interrupted",
+                        "payload": {
+                            "message_id": data.get("message_id", "active"),
+                            "reason": "user_speech",
+                            "played_through_ms": 0,
+                        },
+                    }
+                )
             if data.get("type") == "stop_utterance":
                 transcript = await MockSTT().transcribe(bytes(audio))
                 interaction_id = uuid4()
-                await websocket.send_json({"type": "voice_transcript_final", "payload": {
-                    "utterance_id": data.get("utterance_id", str(uuid4())), "message_id": str(uuid4()), "text": transcript}})
+                await websocket.send_json(
+                    {
+                        "type": "voice_transcript_final",
+                        "payload": {
+                            "utterance_id": data.get("utterance_id", str(uuid4())),
+                            "message_id": str(uuid4()),
+                            "text": transcript,
+                        },
+                    }
+                )
                 await AgentRunner(store, settings).run(session_id, interaction_id, transcript, "voice")
                 response = store.sessions[session_id].messages[-1]["content"]
-                await websocket.send_json({"type": "voice_response_started", "payload": {
-                    "message_id": str(uuid4()), "format": "pcm_s16le", "sample_rate": 16000}})
+                await websocket.send_json(
+                    {
+                        "type": "voice_response_started",
+                        "payload": {"message_id": str(uuid4()), "format": "pcm_s16le", "sample_rate": 16000},
+                    }
+                )
                 async for chunk in MockTTS().synthesize(response):
                     await websocket.send_bytes(chunk)
                 await websocket.send_json({"type": "voice_response_completed", "payload": {"duration_ms": 1000}})

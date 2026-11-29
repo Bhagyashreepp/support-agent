@@ -26,6 +26,14 @@ class Settings(BaseSettings):
     rate_limit_per_ip: int = Field(default=120, ge=1)
     rate_limit_per_session: int = Field(default=60, ge=1)
     rag_confidence_threshold: float = Field(default=0.55, ge=0, le=1)
+    rag_chunk_size: int = Field(default=500, ge=100, le=2000)
+    rag_chunk_overlap: int = Field(default=100, ge=0, le=500)
+    rag_top_k: int = Field(default=5, ge=1, le=20)
+    rag_reranker_enabled: bool = False
+    rag_force_low_confidence: bool = False
+    policy_source_dir: Path = Path("../policies/source")
+    policy_manifest_path: Path = Path("../policies/manifest.json")
+    mock_index_path: Path = Path(".rag-index.json")
     price_table_path: Path = Path("deploy/prices.json")
     summary_threshold_messages: int = Field(default=20, ge=2)
 

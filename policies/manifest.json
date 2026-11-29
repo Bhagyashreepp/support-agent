@@ -1,2 +1,11 @@
-{"version":"1.0","chunk_target_tokens":500,"chunk_overlap_percent":12,"documents":["source/support-policy.md"]}
-
+{
+  "schema_version": "1.0",
+  "corpus": "acme-support-policies",
+  "default_chunking": {"size": 500, "overlap": 100, "unit": "tokens"},
+  "documents": [
+    "account-security.md", "billing-disputes.md", "cancellation.md", "data-export.md", "data-privacy.md",
+    "escalation.md", "out-of-scope.md", "plan-changes.md", "refunds-expired.md", "refunds.md", "renewal.md",
+    "seat-management.md", "service-credits.md", "sla-enterprise.md", "sla-free.md", "sla-pro.md",
+    "tier-enterprise.md", "tier-free.md", "tier-pro.md"
+  ]
+}

@@ -11,3 +11,5 @@ coverage/
 playwright-report/
 *.pyc
 .DS_Store
+backend/.rag-index.json
+backend/evals/reports/*-20*.json
