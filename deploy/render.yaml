@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: acme-support-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /api/v1/health/live
+    envVars:
+      - key: MOCK_LLM
+        value: true
+      - key: CORS_ORIGINS_RAW
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: acme-support-db
+          property: connectionString
+databases:
+  - name: acme-support-db
+    plan: starter
+    databaseName: support

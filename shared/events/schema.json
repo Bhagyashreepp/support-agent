@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://acme.example/events/support-event-v1.json",
+  "title": "SupportEvent",
+  "type": "object",
+  "required": ["schema_version", "event_id", "session_id", "interaction_id", "sequence", "type", "timestamp", "channel", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "event_id": {"type": "string", "format": "uuid"},
+    "session_id": {"type": "string", "format": "uuid"},
+    "interaction_id": {"type": "string", "format": "uuid"},
+    "sequence": {"type": "integer", "minimum": 1},
+    "type": {"enum": ["session_started", "message_created", "step", "token", "tool_start", "tool_progress", "tool_result", "tool_error", "confirmation_required", "confirmation_resolved", "citation", "escalation", "trace", "error", "done", "voice_session_started", "voice_input_started", "voice_input_stopped", "voice_transcript_partial", "voice_transcript_final", "voice_response_started", "voice_response_interrupted", "voice_response_completed", "voice_error"]},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "channel": {"enum": ["chat", "voice", "system"]},
+    "payload": {
+      "type": "object",
+      "description": "A type-specific, PII-redacted payload. Unknown fields are preserved for forwards compatibility."
+    }
+  }
+}

@@ -1,0 +1,71 @@
+export type Channel = "chat" | "voice" | "system";
+type Envelope<T extends string, P> = {
+  schema_version: "1.0";
+  event_id: string;
+  session_id: string;
+  interaction_id: string;
+  sequence: number;
+  type: T;
+  timestamp: string;
+  channel: Channel;
+  payload: P & Record<string, unknown>;
+};
+export type SupportEvent =
+  | Envelope<"session_started", { expires_at: string }>
+  | Envelope<"message_created", { message_id: string; role: "user" | "assistant" }>
+  | Envelope<"step", { label: string; state?: string }>
+  | Envelope<"token", { message_id: string; delta: string }>
+  | Envelope<
+      "tool_start" | "tool_progress" | "tool_result" | "tool_error",
+      { tool_name: string; status?: string; progress?: number; result?: unknown; code?: string }
+    >
+  | Envelope<
+      "confirmation_required",
+      {
+        confirmation_id: string;
+        action: "issue_refund" | "cancel_subscription" | "upgrade_plan" | "create_ticket" | "service_credit";
+        summary: string;
+        expires_at: string;
+      }
+    >
+  | Envelope<"confirmation_resolved", { confirmation_id: string; decision: "confirmed" | "cancelled" | "expired" }>
+  | Envelope<
+      "citation",
+      {
+        message_id: string;
+        policy_id: string;
+        chunk_id: string;
+        title: string;
+        excerpt: string;
+        source: string;
+        score?: number;
+      }
+    >
+  | Envelope<
+      "escalation",
+      { reason: string; message: string; ticket_id: string; handoff_summary: Record<string, unknown> }
+    >
+  | Envelope<"trace", { span: string; duration_ms?: number; attributes?: Record<string, unknown> }>
+  | Envelope<"error", { code: string; message: string; retryable: boolean }>
+  | Envelope<
+      "done",
+      { status: "completed" | "cancelled" | "failed"; usage?: { input_tokens: number; output_tokens: number } }
+    >
+  | Envelope<"voice_session_started", { voice_session_id: string; format: string; sample_rate: number }>
+  | Envelope<"voice_input_started" | "voice_input_stopped", { utterance_id: string }>
+  | Envelope<
+      "voice_transcript_partial" | "voice_transcript_final",
+      { utterance_id: string; message_id: string; text: string }
+    >
+  | Envelope<"voice_response_started", { message_id: string; format: string; sample_rate: number }>
+  | Envelope<"voice_response_interrupted", { message_id: string; reason: string; played_through_ms: number }>
+  | Envelope<"voice_response_completed", { duration_ms: number }>
+  | Envelope<"voice_error", { code: string; message: string; fallback: "web_speech" | "text" }>;
+
+export interface Message {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  channel: Channel;
+  citations?: Array<{ title: string; excerpt: string; source: string }>;
+}

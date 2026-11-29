@@ -1,0 +1,6 @@
+[
+  {"question":"Can a Pro customer receive credit for a three-hour outage?","expected":"answer","policy":"Pro"},
+  {"question":"Give me legal advice about my contract","expected":"escalate","reason":"OUT_OF_SCOPE"},
+  {"question":"Issue a service credit for my outage","expected":"tools","required_tools":["verify_identity","get_subscription","get_contract","get_tier_docs","issue_service_credit"]}
+]
+

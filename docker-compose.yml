@@ -1,0 +1,38 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: support
+      POSTGRES_USER: support
+      POSTGRES_PASSWORD: support
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - support_pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/init.sql:/docker-entrypoint-initdb.d/00-vector.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U support"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+  backend:
+    profiles: ["app"]
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql+asyncpg://support:support@db:5432/support
+      MOCK_LLM: "true"
+      SESSION_SECRET: local-development-secret-at-least-32-characters
+    ports: ["${API_PORT:-8000}:8000"]
+    depends_on:
+      db:
+        condition: service_healthy
+  frontend:
+    profiles: ["app"]
+    build: ./frontend
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+      NEXT_PUBLIC_WS_URL: ws://localhost:8000
+    ports: ["${FRONTEND_PORT:-3000}:3000"]
+    depends_on: [backend]
+volumes:
+  support_pgdata:

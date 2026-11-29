@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: support-agent-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /api/v1/health/live
+    envVars:
+      - key: MOCK_LLM
+        value: true
+      - key: DATABASE_URL
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS_RAW
+        sync: false

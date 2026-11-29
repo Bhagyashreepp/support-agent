@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+.next/
+*.tsbuildinfo
+*.egg-info/
+coverage/
+playwright-report/
+*.pyc
+.DS_Store

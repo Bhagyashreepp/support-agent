@@ -1,0 +1,2 @@
+{"schema_version":"1.0","event_id":"5b853a35-b660-40ee-b9fe-2e78f9c5b372","session_id":"1b870e19-25f2-4817-a312-fc1eff9a4743","interaction_id":"8e45780c-b351-41ac-9227-cdd2caa17c64","sequence":1,"type":"step","timestamp":"2026-01-01T00:00:00Z","channel":"chat","payload":{"step_id":"route","name":"route","status":"running","label":"Understanding your request"}}
+
