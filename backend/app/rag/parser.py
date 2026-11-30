@@ -1,4 +1,5 @@
 import hashlib
+import json
 import re
 from datetime import date
 from pathlib import Path
@@ -35,7 +36,16 @@ def parse_policy(path: Path, root: Path | None = None) -> PolicyDocument:
 
 
 def load_policies(source_dir: Path) -> list[PolicyDocument]:
-    documents = [parse_policy(path, source_dir.parent.parent) for path in sorted(source_dir.glob("*.md"))]
+    manifest_path = source_dir.parent / "manifest.json"
+    if not manifest_path.exists():
+        paths = sorted(source_dir.glob("*.md"))
+    else:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        paths = [source_dir / name for name in manifest["documents"]]
+        missing = [path.name for path in paths if not path.exists()]
+        if missing:
+            raise ValueError(f"Manifest references missing policies: {', '.join(missing)}")
+    documents = [parse_policy(path, source_dir.parent.parent) for path in paths]
     keys = [(doc.metadata.policy_id, doc.metadata.version) for doc in documents]
     if len(keys) != len(set(keys)):
         raise ValueError("Duplicate policy_id/version in corpus")

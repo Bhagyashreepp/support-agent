@@ -33,6 +33,16 @@ async def test_tier_and_date_filters() -> None:
     assert all(item.chunk.version != "1.0" for item in current if item.chunk.policy_id == "refunds")
 
 
+@pytest.mark.asyncio
+async def test_expired_refund_only_retrieved_inside_effective_range() -> None:
+    service = RAGService()
+    current = await service.retrieve("historical 14 day refund window", tier="pro", as_of=date(2026, 6, 1), limit=10)
+    assert not any(item.chunk.policy_id == "refunds" and item.chunk.version == "1.0" for item in current)
+    historical = await service.retrieve("historical 14 day refund window", tier="pro", as_of=date(2025, 6, 1), limit=10)
+    assert any(item.chunk.policy_id == "refunds" and item.chunk.version == "1.0" for item in historical)
+    assert not any(item.chunk.policy_id == "refunds" and item.chunk.version == "2.0" for item in historical)
+
+
 def test_heading_aware_chunking_preserves_section_path() -> None:
     settings = Settings()
     document = parse_policy(settings.policy_source_dir / "refunds.md", settings.policy_source_dir.parent.parent)
@@ -70,3 +80,23 @@ async def test_ingestion_is_idempotent_and_checksum_sensitive(tmp_path) -> None:
     third = await build_index(settings, provider)
     assert third["embedded_documents"] == 1 and provider.calls > first_calls
     assert json.loads(settings.mock_index_path.read_text())["chunk_size"] == 500
+
+
+@pytest.mark.asyncio
+async def test_ingestion_removes_documents_deleted_from_manifest(tmp_path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    template = (
+        "---\npolicy_id: {policy_id}\ntitle: {title}\ntier: all\ncategory: test\nversion: 1.0\n"
+        "effective_date: 2026-01-01\n---\n# {title}\n## Rule\nPolicy body text."
+    )
+    (source / "keep.md").write_text(template.format(policy_id="keep", title="Keep"))
+    (source / "stale.md").write_text(template.format(policy_id="stale", title="Stale"))
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"documents": ["keep.md", "stale.md"]}))
+    settings = Settings(policy_source_dir=source, mock_index_path=tmp_path / "index.json")
+    await build_index(settings, MockEmbeddings())
+    assert {chunk["policy_id"] for chunk in json.loads(settings.mock_index_path.read_text())["chunks"]} == {"keep", "stale"}
+    manifest.write_text(json.dumps({"documents": ["keep.md"]}))
+    await build_index(settings, MockEmbeddings())
+    assert {chunk["policy_id"] for chunk in json.loads(settings.mock_index_path.read_text())["chunks"]} == {"keep"}

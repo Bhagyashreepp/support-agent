@@ -80,6 +80,7 @@ This repository is a monorepo for a real-time Customer Support AI Agent.
 - Keep `render.yaml` at the repository root; if a custom path becomes necessary, document its Render setting in `docs/DEPLOY.md`.
 - Maintain at least 25 evaluation cases spanning in-scope, out-of-scope, adversarial/injection, and tier-edge behavior. Report groundedness, escalation precision/recall, and citation accuracy.
 - CI evaluations must run deterministically in mock mode. Also support real-embedding evaluation and record those results in README.
+- TODO: Run real-embedding eval, calibrate confidence threshold, update README tables before Phase 7.
 
 ## Code Style
 

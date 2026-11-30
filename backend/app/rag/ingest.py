@@ -27,6 +27,7 @@ async def build_index(settings: Settings, provider: EmbeddingProvider | None = N
     if settings.mock_index_path.exists():
         old = json.loads(settings.mock_index_path.read_text(encoding="utf-8"))
     old_checksums = old.get("checksums", {})
+    provider_name = "mock" if settings.mock_llm else settings.openai_embedding_model
     old_chunks = [PolicyChunk.model_validate(item) for item in old.get("chunks", [])]
     old_by_document: dict[str, list[PolicyChunk]] = {}
     for chunk in old_chunks:
@@ -39,9 +40,13 @@ async def build_index(settings: Settings, provider: EmbeddingProvider | None = N
         key = f"{document.metadata.policy_id}:{document.metadata.version}"
         checksums[key] = document.checksum
         old_document_chunks = old_by_document.get(key, [])
-        config_unchanged = bool(old_document_chunks) and all(
-            item.chunk_size == settings.rag_chunk_size and item.chunk_overlap == settings.rag_chunk_overlap
-            for item in old_document_chunks
+        config_unchanged = (
+            old.get("embedding_provider") == provider_name
+            and bool(old_document_chunks)
+            and all(
+                item.chunk_size == settings.rag_chunk_size and item.chunk_overlap == settings.rag_chunk_overlap
+                for item in old_document_chunks
+            )
         )
         if old_checksums.get(key) == document.checksum and config_unchanged:
             chunks.extend(old_document_chunks)
@@ -57,6 +62,7 @@ async def build_index(settings: Settings, provider: EmbeddingProvider | None = N
         "schema_version": "1.0",
         "chunk_size": settings.rag_chunk_size,
         "chunk_overlap": settings.rag_chunk_overlap,
+        "embedding_provider": provider_name,
         "checksums": checksums,
         "chunks": [item.model_dump(mode="json") for item in chunks],
     }
@@ -75,6 +81,27 @@ async def upsert_pgvector(settings: Settings, chunks: list[PolicyChunk], checksu
     database = Database(settings)
     try:
         async with database.sessions.begin() as session:
+            manifest_keys = list(checksums)
+            stale_policy_ids = list(
+                (
+                    await session.scalars(
+                        text("""
+                    SELECT id FROM support_policies
+                    WHERE NOT ((external_key || ':' || version) = ANY(:manifest_keys))
+                """),
+                        {"manifest_keys": manifest_keys},
+                    )
+                ).all()
+            )
+            if stale_policy_ids:
+                await session.execute(
+                    text("DELETE FROM policy_chunks WHERE policy_id = ANY(:policy_ids)"),
+                    {"policy_ids": stale_policy_ids},
+                )
+                await session.execute(
+                    text("UPDATE support_policies SET active = false WHERE id = ANY(:policy_ids)"),
+                    {"policy_ids": stale_policy_ids},
+                )
             for chunk in chunks:
                 policy_uuid = await session.scalar(
                     text("""
@@ -101,6 +128,12 @@ async def upsert_pgvector(settings: Settings, chunks: list[PolicyChunk], checksu
                         "metadata": json.dumps({"chunk_size": chunk.chunk_size, "chunk_overlap": chunk.chunk_overlap}),
                     },
                 )
+                chunk_index = int(chunk.chunk_id.rsplit(":", 1)[1])
+                if chunk_index == 0:
+                    await session.execute(
+                        text("DELETE FROM policy_chunks WHERE policy_id = :policy_id"),
+                        {"policy_id": policy_uuid},
+                    )
                 await session.execute(
                     text("""
                     INSERT INTO policy_chunks (policy_id,chunk_index,text,section_path,token_count,embedding,metadata)
@@ -110,7 +143,7 @@ async def upsert_pgvector(settings: Settings, chunks: list[PolicyChunk], checksu
                 """),
                     {
                         "policy_id": policy_uuid,
-                        "chunk_index": int(chunk.chunk_id.rsplit(":", 1)[1]),
+                        "chunk_index": chunk_index,
                         "body": chunk.text,
                         "section": chunk.section_path,
                         "tokens": chunk.token_count,

@@ -7,6 +7,7 @@ from app.core.config import Settings
 from app.guardrails import (
     assess_prompt_injection,
     detect_out_of_scope,
+    detect_out_of_scope_semantic,
     has_sufficient_confidence,
     redact_pii,
     verify_groundedness,
@@ -62,6 +63,8 @@ class AgentRunner:
         try:
             await self._step(session_id, interaction_id, AgentState.RECEIVE, "completed", "Request understood", channel)
             scope = detect_out_of_scope(question)
+            if not scope.out_of_scope:
+                scope = await detect_out_of_scope_semantic(question, self.rag, self.settings.rag_out_of_scope_threshold)
             injection = assess_prompt_injection(question)
             if scope.out_of_scope or injection.detected:
                 reason = "PROMPT_INJECTION" if injection.detected else "OUT_OF_SCOPE"

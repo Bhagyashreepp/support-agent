@@ -1,0 +1,86 @@
+[
+  {
+    "chunk_size": 300,
+    "overlap": 50,
+    "chunks": 156,
+    "average_chunk_tokens": 175.02564102564102,
+    "hit_rate_at_5": 0.9696969696969697,
+    "mrr": 0.9772727272727273,
+    "categories": {
+      "expired_policy": 1.0,
+      "in_scope": 1.0,
+      "multi_policy": 0.6666666666666666,
+      "paraphrase": 1.0,
+      "tier_conflict": 1.0,
+      "tier_edge": 1.0
+    },
+    "failed_cases": [
+      {
+        "id": "multi-cancel-export",
+        "retrieved": [
+          "data-export",
+          "tier-pro",
+          "data-export",
+          "data-privacy",
+          "sla-pro"
+        ]
+      }
+    ]
+  },
+  {
+    "chunk_size": 500,
+    "overlap": 100,
+    "chunks": 137,
+    "average_chunk_tokens": 206.23357664233578,
+    "hit_rate_at_5": 0.9696969696969697,
+    "mrr": 0.9772727272727273,
+    "categories": {
+      "expired_policy": 1.0,
+      "in_scope": 1.0,
+      "multi_policy": 0.6666666666666666,
+      "paraphrase": 1.0,
+      "tier_conflict": 1.0,
+      "tier_edge": 1.0
+    },
+    "failed_cases": [
+      {
+        "id": "multi-cancel-export",
+        "retrieved": [
+          "data-export",
+          "tier-pro",
+          "data-export",
+          "data-privacy",
+          "sla-pro"
+        ]
+      }
+    ]
+  },
+  {
+    "chunk_size": 800,
+    "overlap": 150,
+    "chunks": 118,
+    "average_chunk_tokens": 231.38983050847457,
+    "hit_rate_at_5": 0.9696969696969697,
+    "mrr": 0.9772727272727273,
+    "categories": {
+      "expired_policy": 1.0,
+      "in_scope": 1.0,
+      "multi_policy": 0.6666666666666666,
+      "paraphrase": 1.0,
+      "tier_conflict": 1.0,
+      "tier_edge": 1.0
+    },
+    "failed_cases": [
+      {
+        "id": "multi-cancel-export",
+        "retrieved": [
+          "data-export",
+          "tier-pro",
+          "data-export",
+          "data-privacy",
+          "sla-pro"
+        ]
+      }
+    ]
+  }
+]
