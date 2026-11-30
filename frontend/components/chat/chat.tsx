@@ -7,11 +7,17 @@ export function Chat({
   events,
   busy,
   onSend,
+  onConfirm,
+  onStop,
+  onRegenerate,
 }: {
   messages: Message[];
   events: SupportEvent[];
   busy: boolean;
   onSend: (text: string) => void;
+  onConfirm: (event: Extract<SupportEvent, { type: "confirmation_required" }>, decision: "confirm" | "cancel") => void;
+  onStop: () => void;
+  onRegenerate: () => void;
 }) {
   const [value, setValue] = useState("");
   const end = useRef<HTMLDivElement>(null);
@@ -25,6 +31,10 @@ export function Chat({
     }
   };
   const active = events.filter((event) => ["step", "tool_start", "tool_result"].includes(event.type)).slice(-5);
+  const confirmations = events.filter(
+    (event): event is Extract<SupportEvent, { type: "confirmation_required" }> =>
+      event.type === "confirmation_required",
+  );
   return (
     <section className="chat-panel" aria-label="Support conversation">
       <div className="conversation" aria-live="polite">
@@ -72,6 +82,16 @@ export function Chat({
             </div>
           </div>
         )}
+        {confirmations.slice(-1).map((event) => (
+          <article className="progress-card" key={event.event_id}>
+            <div>
+              <b>Confirmation required</b>
+              <p>{event.payload.summary}</p>
+            </div>
+            <button onClick={() => onConfirm(event, "confirm")}>Confirm</button>
+            <button onClick={() => onConfirm(event, "cancel")}>Cancel</button>
+          </article>
+        ))}
         <div ref={end} />
       </div>
       <form className="composer" onSubmit={submit}>
@@ -93,6 +113,15 @@ export function Chat({
         </button>
         <div className="composer-meta">
           <span>AI can make mistakes. Policy citations are shown.</span>
+          {busy ? (
+            <button type="button" onClick={onStop}>
+              Stop
+            </button>
+          ) : (
+            <button type="button" onClick={onRegenerate}>
+              Regenerate
+            </button>
+          )}
           <kbd>Enter ↵</kbd>
         </div>
       </form>

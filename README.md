@@ -51,7 +51,42 @@ Real-provider execution is implemented using `text-embedding-3-small`, a `gpt-4o
 
 ## Agent and tools
 
-The explicit flow is receive → retrieve → verify prerequisites → execute tools → verify grounding → respond/escalate. Account-action requests call identity verification, subscription lookup, contract lookup, tier documentation, and an idempotent simulated service-credit action. Steps are bounded, cancellable, schema-checked, and streamed to the UI.
+Phase 3 uses an explicit bounded state machine and deterministic structured planner in `MOCK_LLM=true` mode (no provider keys). The complete node set is receive, classify, load memory, retrieve, verify prerequisites, plan tools, execute tool, observe, fetch docs, confirm, simulate action, verify answer, respond, and escalate. It enforces a configurable maximum step count, per-node loop limit, overall deadline, and cancellation checks before and after tools.
+
+```mermaid
+flowchart LR
+  A[receive] --> B[classify] --> C[load memory] --> D[retrieve] --> E[verify prerequisites]
+  E -->|unverified account request| X[blocked response]
+  E --> F[plan tools] --> G[execute tool] --> H[observe] --> I[fetch docs]
+  I --> J{action allowed?}
+  J -->|no| Z[escalate + ticket]
+  J -->|destructive| K[confirm / pause]
+  K -->|confirm| L[simulate action] --> M[verify answer] --> N[respond]
+  K -->|cancel| N
+  J -->|non-destructive| L
+```
+
+Typed tools are `verify_identity`, `get_subscription_tier`, `get_contract_status`, `fetch_tier_docs`, and `execute_action`. `execute_action` supports refunds, cancellations, upgrades, tickets, and service credits. Identity, tier/contract permission rules, confirmation, and idempotency are enforced in code. Confirmed identity survives turns in `session_facts`; older messages are summarized without removing those facts.
+
+API routes are `POST /api/v1/sessions`, `POST /api/v1/sessions/{id}/messages`, `GET /api/v1/sessions/{id}/events`, `POST /api/v1/sessions/{id}/interactions/{interaction_id}/confirmation`, and the corresponding `/cancel` route. `GET /api/v1/demo-accounts` exposes the eight fake accounts below. Session tokens are expiry-bound HMAC signatures. SSE supports `Last-Event-ID`, and the same async event generator supplies SSE replay/live delivery and voice WebSocket event delivery.
+
+| Tier | Customer ID | Email | PIN | Contract |
+|---|---|---|---|---|
+| Free | `cus_free_active` | `freya.free@example.test` | `111111` | active |
+| Free | `cus_free_trial` | `taylor.trial@example.test` | `222222` | trial |
+| Pro | `cus_pro_active` | `priya.pro@example.test` | `333333` | active |
+| Pro | `cus_pro_expiring` | `evan.expiring@example.test` | `444444` | expiring soon |
+| Pro | `cus_pro_dispute` | `dina.dispute@example.test` | `555555` | in dispute |
+| Enterprise | `cus_ent_active` | `elena.enterprise@example.test` | `666666` | active |
+| Enterprise | `cus_ent_expired` | `xavier.expired@example.test` | `777777` | expired |
+| Enterprise | `cus_ent_cancelled` | `casey.cancelled@example.test` | `888888` | cancelled |
+
+Run the full deterministic chain from the backend directory:
+
+```bash
+python -m app.agent.demo "Refund my last invoice. email: priya.pro@example.test PIN: 333333"
+python -m app.agent.demo "Refund my last invoice"
+```
 
 All business tools are intentionally mock systems. No real account or financial mutation occurs.
 
@@ -61,11 +96,11 @@ The browser captures microphone chunks and sends them over WS. Provider-neutral 
 
 ## Resilience and failure injection
 
-Set `FAILURE_MODE` to `llm_timeout`, `llm_rate_limit`, `verification_fail`, or `tool_<tool_name>` (for example, `tool_get_contract`). Failures emit safe typed errors and a terminal `done`. The production hardening path includes persistent event storage, distributed cancellation, bounded retries with jitter, origin-aware rate limits, and provider circuit breakers.
+Set `FAILURE_MODE` to `tool_<tool_name>` for a persistent failure or `tool_<tool_name>_once` for a retryable transient failure (for example, `tool_get_contract_status_once`). Failures emit safe typed errors and a terminal `done`.
 
 ## Security and privacy
 
-- Anonymous access uses opaque per-session tokens and seven-day expiry.
+- Anonymous access uses signed, expiry-bound per-session tokens and seven-day expiry.
 - Never place API keys in `NEXT_PUBLIC_*` variables.
 - Raw audio, chain-of-thought, secrets, and unredacted tool inputs are not stored or traced.
 - Public ingestion/eval routes must remain disabled unless protected by an admin token.

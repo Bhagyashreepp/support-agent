@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     mock_index_path: Path = Path(".rag-index.json")
     price_table_path: Path = Path("deploy/prices.json")
     summary_threshold_messages: int = Field(default=20, ge=2)
+    agent_max_steps: int = Field(default=48, ge=5, le=200)
+    agent_max_node_visits: int = Field(default=12, ge=1, le=50)
+    agent_deadline_seconds: float = Field(default=30.0, gt=0, le=300)
 
     @field_validator("database_url")
     @classmethod

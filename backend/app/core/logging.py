@@ -20,8 +20,12 @@ def redact(value: Any) -> Any:
 
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        data = {"timestamp": datetime.now(UTC).isoformat(), "level": record.levelname,
-                "logger": record.name, "message": redact(record.getMessage())}
+        data = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": redact(record.getMessage()),
+        }
         if request_id := getattr(record, "request_id", None):
             data["request_id"] = request_id
         return json.dumps(data, separators=(",", ":"))

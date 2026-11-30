@@ -1,6 +1,13 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createSession, eventUrl, sendMessage, type SessionCredentials } from "@/lib/api/client";
+import {
+  cancelInteraction,
+  createSession,
+  eventUrl,
+  resolveConfirmation,
+  sendMessage,
+  type SessionCredentials,
+} from "@/lib/api/client";
 import type { Message, SupportEvent } from "@/lib/events/types";
 
 const eventNames = [
@@ -10,6 +17,8 @@ const eventNames = [
   "tool_progress",
   "tool_result",
   "tool_error",
+  "confirmation_required",
+  "confirmation_resolved",
   "citation",
   "escalation",
   "trace",
@@ -23,6 +32,8 @@ export function useSupportSession() {
   const [status, setStatus] = useState("Connecting securely…");
   const [busy, setBusy] = useState(false);
   const seen = useRef(new Set<string>());
+  const [interactionId, setInteractionId] = useState<string | null>(null);
+  const [lastPrompt, setLastPrompt] = useState("");
   useEffect(() => {
     void (async () => {
       const saved = sessionStorage.getItem("acme-session");
@@ -77,7 +88,7 @@ export function useSupportSession() {
           ...old,
           { id: event.event_id, role: "assistant", channel: event.channel, content: String(event.payload.message) },
         ]);
-      if (event.type === "done") setBusy(false);
+      if (event.type === "done" && event.payload.status !== "awaiting_confirmation") setBusy(false);
     };
     eventNames.forEach((name) => source.addEventListener(name, consume as EventListener));
     return () => source.close();
@@ -88,7 +99,9 @@ export function useSupportSession() {
       setMessages((old) => [...old, { id: crypto.randomUUID(), role: "user", channel: "chat", content }]);
       setBusy(true);
       try {
-        await sendMessage(credentials, content);
+        setLastPrompt(content);
+        const result = await sendMessage(credentials, content);
+        setInteractionId(result.interaction_id);
       } catch {
         setBusy(false);
         setStatus("Send failed · Try again");
@@ -96,5 +109,15 @@ export function useSupportSession() {
     },
     [credentials, busy],
   );
-  return { credentials, messages, events, status, busy, submit };
+  const confirm = useCallback(
+    async (event: Extract<SupportEvent, { type: "confirmation_required" }>, decision: "confirm" | "cancel") => {
+      if (!credentials) return;
+      await resolveConfirmation(credentials, event.interaction_id, event.payload.confirmation_id, decision);
+    },
+    [credentials],
+  );
+  const stop = useCallback(async () => {
+    if (credentials && interactionId) await cancelInteraction(credentials, interactionId);
+  }, [credentials, interactionId]);
+  return { credentials, messages, events, status, busy, submit, confirm, stop, regenerate: () => submit(lastPrompt) };
 }

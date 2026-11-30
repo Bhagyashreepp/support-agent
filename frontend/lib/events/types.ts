@@ -49,7 +49,10 @@ export type SupportEvent =
   | Envelope<"error", { code: string; message: string; retryable: boolean }>
   | Envelope<
       "done",
-      { status: "completed" | "cancelled" | "failed"; usage?: { input_tokens: number; output_tokens: number } }
+      {
+        status: "completed" | "cancelled" | "failed" | "blocked" | "awaiting_confirmation";
+        usage?: { input_tokens: number; output_tokens: number };
+      }
     >
   | Envelope<"voice_session_started", { voice_session_id: string; format: string; sample_rate: number }>
   | Envelope<"voice_input_started" | "voice_input_stopped", { utterance_id: string }>

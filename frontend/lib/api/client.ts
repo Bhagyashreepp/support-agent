@@ -1,4 +1,4 @@
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+export const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 export interface SessionCredentials {
   session_id: string;
   session_token: string;
@@ -22,4 +22,26 @@ export async function sendMessage(
 }
 export function eventUrl(credentials: SessionCredentials, after = 0): string {
   return `${API}/api/v1/sessions/${credentials.session_id}/events?token=${encodeURIComponent(credentials.session_token)}&after=${after}`;
+}
+export async function resolveConfirmation(
+  credentials: SessionCredentials,
+  interactionId: string,
+  confirmationId: string,
+  decision: "confirm" | "cancel",
+): Promise<void> {
+  const response = await fetch(
+    `${API}/api/v1/sessions/${credentials.session_id}/interactions/${interactionId}/confirmation`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${credentials.session_token}` },
+      body: JSON.stringify({ confirmation_id: confirmationId, decision }),
+    },
+  );
+  if (!response.ok) throw new Error("Confirmation could not be resolved");
+}
+export async function cancelInteraction(credentials: SessionCredentials, interactionId: string): Promise<void> {
+  await fetch(`${API}/api/v1/sessions/${credentials.session_id}/interactions/${interactionId}/cancel`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${credentials.session_token}` },
+  });
 }

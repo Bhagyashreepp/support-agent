@@ -1,6 +1,6 @@
-import asyncio
 import json
 import secrets
+import time
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.agent.state_machine import AgentRunner
 from app.core.config import Settings, get_settings
+from app.data.customers import public_demo_accounts
 from app.providers.mock import MockSTT, MockTTS
 from app.rag.ingest import ingest
 from app.rag.service import RAGService
@@ -20,6 +21,11 @@ router = APIRouter(prefix="/api/v1")
 class MessageInput(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     channel: str = "chat"
+
+
+class ConfirmationInput(BaseModel):
+    confirmation_id: UUID
+    decision: str = Field(pattern="^(confirm|cancel)$")
 
 
 def bearer(authorization: str | None) -> str:
@@ -46,14 +52,26 @@ async def ready(request: Request, settings: Settings = Depends(get_settings)) ->
 
 @router.post("/sessions", status_code=201)
 async def create_session(settings: Settings = Depends(get_settings)) -> dict[str, object]:
-    session = await store.create_session(settings.session_ttl_days)
+    session = await store.create_session(settings.session_ttl_days, settings.session_secret)
     return {"session_id": session.id, "session_token": session.token, "expires_at": session.expires_at}
 
 
 @router.get("/sessions/{session_id}")
 async def get_session(session_id: UUID, authorization: str | None = Header(None)) -> dict[str, object]:
     session = store.authorize(session_id, bearer(authorization))
-    return {"session_id": session.id, "messages": session.messages, "facts": session.facts, "expires_at": session.expires_at}
+    safe_facts = {key: value for key, value in session.facts.items() if key != "verification_token"}
+    return {
+        "session_id": session.id,
+        "messages": session.messages,
+        "facts": safe_facts,
+        "summary": session.summary,
+        "expires_at": session.expires_at,
+    }
+
+
+@router.get("/demo-accounts")
+async def demo_accounts() -> dict[str, object]:
+    return {"items": public_demo_accounts()}
 
 
 @router.delete("/sessions/{session_id}", status_code=204)
@@ -74,6 +92,7 @@ async def message(
     session = store.authorize(session_id, bearer(authorization))
     interaction_id = uuid4()
     session.messages.append({"id": str(uuid4()), "role": "user", "channel": body.channel, "content": body.content})
+    store.summarize_if_needed(session_id, settings.summary_threshold_messages)
     runner = AgentRunner(store, settings)
     background.add_task(runner.run, session_id, interaction_id, body.content, body.channel)
     return {"interaction_id": interaction_id}
@@ -84,21 +103,15 @@ async def events(request: Request, session_id: UUID, token: str = Query(), after
     store.authorize(session_id, token)
     last_id = request.headers.get("last-event-id")
     cursor = int(last_id) if last_id and last_id.isdigit() else after
-    queue = store.subscribe(session_id)
 
     async def generate():
-        try:
-            for event in store.events[session_id]:
-                if event.sequence > cursor:
-                    yield f"id: {event.sequence}\nevent: {event.type}\ndata: {event.model_dump_json()}\n\n"
-            while not await request.is_disconnected():
-                try:
-                    event = await asyncio.wait_for(queue.get(), 15)
-                    yield f"id: {event.sequence}\nevent: {event.type}\ndata: {event.model_dump_json()}\n\n"
-                except TimeoutError:
-                    yield ": keepalive\n\n"
-        finally:
-            store.unsubscribe(session_id, queue)
+        async for event in store.stream_events(session_id, cursor):
+            if await request.is_disconnected():
+                break
+            if event is None:
+                yield ": keepalive\n\n"
+            else:
+                yield f"id: {event.sequence}\nevent: {event.type}\ndata: {event.model_dump_json()}\n\n"
 
     return StreamingResponse(
         generate(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
@@ -110,6 +123,26 @@ async def cancel(session_id: UUID, interaction_id: UUID, authorization: str | No
     store.authorize(session_id, bearer(authorization))
     store.cancelled.add(interaction_id)
     return {"status": "cancelling"}
+
+
+@router.post("/sessions/{session_id}/interactions/{interaction_id}/confirmation", status_code=202)
+async def confirmation(
+    session_id: UUID,
+    interaction_id: UUID,
+    body: ConfirmationInput,
+    background: BackgroundTasks,
+    authorization: str | None = Header(None),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, str]:
+    store.authorize(session_id, bearer(authorization))
+    pending = store.pending.get(body.confirmation_id)
+    if not pending or pending.session_id != session_id or pending.interaction_id != interaction_id:
+        raise HTTPException(404, "Pending confirmation not found")
+    if pending.expires_at.timestamp() < time.time():
+        store.pending.pop(body.confirmation_id, None)
+        raise HTTPException(410, "Confirmation expired")
+    background.add_task(AgentRunner(store, settings).resume, body.confirmation_id, body.decision == "confirm")
+    return {"status": "resuming"}
 
 
 @router.get("/sessions/{session_id}/traces")
@@ -181,6 +214,7 @@ async def voice(websocket: WebSocket, session_id: UUID, token: str = Query(), se
             if data.get("type") == "stop_utterance":
                 transcript = await MockSTT().transcribe(bytes(audio))
                 interaction_id = uuid4()
+                event_cursor = len(store.events[session_id])
                 await websocket.send_json(
                     {
                         "type": "voice_transcript_final",
@@ -192,6 +226,9 @@ async def voice(websocket: WebSocket, session_id: UUID, token: str = Query(), se
                     }
                 )
                 await AgentRunner(store, settings).run(session_id, interaction_id, transcript, "voice")
+                async for event in store.stream_events(session_id, event_cursor, live=False):
+                    if event is not None:
+                        await websocket.send_json(event.model_dump(mode="json"))
                 response = store.sessions[session_id].messages[-1]["content"]
                 await websocket.send_json(
                     {

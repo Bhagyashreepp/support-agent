@@ -5,11 +5,30 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 
 EventType = Literal[
-    "session_started", "message_created", "step", "token", "tool_start", "tool_progress", "tool_result", "tool_error",
-    "confirmation_required", "confirmation_resolved", "citation", "escalation", "trace", "error", "done", "voice_session_started",
-    "voice_input_started", "voice_input_stopped", "voice_transcript_partial",
-    "voice_transcript_final", "voice_response_started", "voice_response_interrupted",
-    "voice_response_completed", "voice_error",
+    "session_started",
+    "message_created",
+    "step",
+    "token",
+    "tool_start",
+    "tool_progress",
+    "tool_result",
+    "tool_error",
+    "confirmation_required",
+    "confirmation_resolved",
+    "citation",
+    "escalation",
+    "trace",
+    "error",
+    "done",
+    "voice_session_started",
+    "voice_input_started",
+    "voice_input_stopped",
+    "voice_transcript_partial",
+    "voice_transcript_final",
+    "voice_response_started",
+    "voice_response_interrupted",
+    "voice_response_completed",
+    "voice_error",
 ]
 Channel = Literal["chat", "voice", "system"]
 

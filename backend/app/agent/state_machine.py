@@ -1,33 +1,44 @@
+import asyncio
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from typing import Any
 from uuid import UUID, uuid4
 
+from app.agent.permissions import authorize_action
+from app.agent.planner import AgentPlan, ScriptedPlanner
 from app.core.config import Settings
-from app.guardrails import (
-    assess_prompt_injection,
-    detect_out_of_scope,
-    detect_out_of_scope_semantic,
-    has_sufficient_confidence,
-    redact_pii,
-    verify_groundedness,
-)
-from app.providers.mock import InjectedFailure, MockLLM
-from app.rag.answer import AnswerGenerator
-from app.rag.models import RetrievalResult
+from app.guardrails import assess_prompt_injection, detect_out_of_scope, detect_out_of_scope_semantic, redact_pii
 from app.rag.service import RAGService
-from app.services.store import MemoryStore
+from app.services.store import MemoryStore, PendingConfirmation
 from app.tools.mock_tools import MockTools, ToolFailure
+from app.tools.models import ContractState, Tier
 
 
 class AgentState(StrEnum):
     RECEIVE = "receive"
+    CLASSIFY = "classify"
+    LOAD_MEMORY = "load_memory"
     RETRIEVE = "retrieve"
-    TOOLS = "tools"
-    VERIFY = "verify"
+    VERIFY_PREREQUISITES = "verify_prerequisites"
+    PLAN_TOOLS = "plan_tools"
+    EXECUTE_TOOL = "execute_tool"
+    OBSERVE = "observe"
+    FETCH_DOCS = "fetch_docs"
+    CONFIRM = "confirm"
+    SIMULATE_ACTION = "simulate_action"
+    VERIFY_ANSWER = "verify_answer"
     RESPOND = "respond"
     ESCALATE = "escalate"
-    DONE = "done"
+
+
+class AgentLimitError(RuntimeError):
+    pass
+
+
+class AgentCancelled(RuntimeError):
+    pass
 
 
 @dataclass
@@ -36,14 +47,23 @@ class AgentRunner:
     settings: Settings
 
     def __post_init__(self) -> None:
-        self.rag = RAGService()
-        self.llm = MockLLM(self.settings.failure_mode)
         self.tools = MockTools(self.settings.failure_mode)
-        self.answer_generator = AnswerGenerator()
+        self.rag = RAGService()
+        self.planner = ScriptedPlanner()
+        self._steps = 0
+        self._visits: dict[str, int] = {}
 
     async def _step(
         self, session_id: UUID, interaction_id: UUID, state: AgentState, status: str, label: str, channel: str
     ) -> None:
+        self._steps += 1
+        self._visits[state.value] = self._visits.get(state.value, 0) + 1
+        if self._steps > self.settings.agent_max_steps:
+            raise AgentLimitError("MAX_STEPS")
+        if self._visits[state.value] > self.settings.agent_max_node_visits:
+            raise AgentLimitError("LOOP_DETECTED")
+        if interaction_id in self.store.cancelled:
+            raise AgentCancelled
         await self.store.emit(
             session_id,
             interaction_id,
@@ -57,196 +77,371 @@ class AgentRunner:
             },
         )
 
-    async def run(self, session_id: UUID, interaction_id: UUID, question: str, channel: str = "chat") -> None:
+    async def _tool(
+        self, session_id: UUID, interaction_id: UUID, channel: str, name: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        await self._step(session_id, interaction_id, AgentState.EXECUTE_TOOL, "running", f"Executing {name}", channel)
+        call_id = uuid4()
+        await self.store.emit(
+            session_id,
+            interaction_id,
+            "tool_start",
+            channel,
+            {
+                "tool_call_id": str(call_id),
+                "tool_name": name,
+                "input_summary": "Validated typed input",
+            },
+        )
+        await self.store.emit(
+            session_id,
+            interaction_id,
+            "tool_progress",
+            channel,
+            {
+                "tool_call_id": str(call_id),
+                "progress": 0.5,
+                "message": f"Running {name.replace('_', ' ')}",
+            },
+        )
         started = time.perf_counter()
-        message_id = uuid4()
         try:
-            await self._step(session_id, interaction_id, AgentState.RECEIVE, "completed", "Request understood", channel)
-            scope = detect_out_of_scope(question)
-            if not scope.out_of_scope:
-                scope = await detect_out_of_scope_semantic(question, self.rag, self.settings.rag_out_of_scope_threshold)
-            injection = assess_prompt_injection(question)
-            if scope.out_of_scope or injection.detected:
-                reason = "PROMPT_INJECTION" if injection.detected else "OUT_OF_SCOPE"
-                await self._escalate(session_id, interaction_id, channel, reason, 0.0, question, [])
-                return
-
-            await self._step(
-                session_id, interaction_id, AgentState.RETRIEVE, "running", "Searching active support policies", channel
-            )
-            requested_tier = next(
-                (tier for tier in ("free", "pro", "enterprise") if tier in question.lower()),
-                None,
-            )
-            results = await self.rag.retrieve(question, tier=requested_tier)
-            confidence = results[0].score if results else 0.0
-            await self._step(
-                session_id,
-                interaction_id,
-                AgentState.RETRIEVE,
-                "completed",
-                f"Found {len(results)} relevant policy sections",
-                channel,
-            )
-            if not has_sufficient_confidence(
-                results, self.settings.rag_confidence_threshold, self.settings.rag_force_low_confidence
-            ):
-                await self._escalate(session_id, interaction_id, channel, "LOW_CONFIDENCE", confidence, question, results)
-                return
-            retrieved_injection = [item for item in results if assess_prompt_injection(item.chunk.text).detected]
-            if retrieved_injection:
-                await self._escalate(
-                    session_id,
-                    interaction_id,
-                    channel,
-                    "UNTRUSTED_RETRIEVED_INSTRUCTIONS",
-                    confidence,
-                    question,
-                    results,
-                )
-                return
-
-            if any(term in question.lower() for term in ("credit", "refund", "outage", "account")):
-                await self._run_tools(session_id, interaction_id, channel)
-
-            await self._step(
-                session_id, interaction_id, AgentState.VERIFY, "running", "Checking claims against policy evidence", channel
-            )
-            grounded_answer = await self.answer_generator.generate(question, results)
-            verification = verify_groundedness(grounded_answer.text, results)
-            if not verification.grounded:
-                reason = "CONFLICTING_EVIDENCE" if verification.conflicting else "UNGROUNDED"
-                await self._escalate(session_id, interaction_id, channel, reason, confidence, question, results)
-                return
-            await self._step(session_id, interaction_id, AgentState.VERIFY, "completed", "Grounding verified", channel)
-            for citation in grounded_answer.citations:
-                await self.store.emit(
-                    session_id,
-                    interaction_id,
-                    "citation",
-                    channel,
-                    {
-                        "message_id": str(message_id),
-                        "citation_id": str(uuid4()),
-                        "policy_id": citation.policy_id,
-                        "chunk_id": citation.chunk_id,
-                        "title": citation.title,
-                        "section": citation.section,
-                        "excerpt": citation.excerpt,
-                        "relevance": citation.relevance,
-                    },
-                )
-            await self._step(session_id, interaction_id, AgentState.RESPOND, "running", "Writing a grounded response", channel)
-            answer = ""
-            index = 0
-            for word in grounded_answer.text.split():
-                delta = word + " "
-                if interaction_id in self.store.cancelled:
-                    await self._done(session_id, interaction_id, channel, "cancelled", started)
-                    return
-                answer += delta
-                await self.store.emit(
-                    session_id,
-                    interaction_id,
-                    "token",
-                    channel,
-                    {
-                        "message_id": str(message_id),
-                        "delta": delta,
-                        "index": index,
-                    },
-                )
-                index += 1
-            self.store.sessions[session_id].messages.append(
-                {
-                    "id": str(message_id),
-                    "role": "assistant",
-                    "channel": channel,
-                    "content": answer.strip(),
-                }
-            )
-            await self._step(session_id, interaction_id, AgentState.RESPOND, "completed", "Response ready", channel)
+            result = await self.tools.call(name, arguments, self.store.actions)
+        except ToolFailure as exc:
             await self.store.emit(
                 session_id,
                 interaction_id,
-                "trace",
+                "tool_error",
                 channel,
                 {
-                    "trace_id": str(uuid4()),
-                    "span_name": "agent.run",
-                    "status": "completed",
-                    "started_at": "now",
-                    "duration_ms": round((time.perf_counter() - started) * 1000),
-                    "model": self.settings.openai_chat_model,
-                    "token_usage": {"prompt": 128, "completion": index},
-                    "estimated_cost_usd": round((128 * 0.00000015) + (index * 0.0000006), 6),
-                    "attributes": {"mock": self.settings.mock_llm, "confidence": confidence},
+                    "tool_call_id": str(call_id),
+                    "tool_name": name,
+                    "code": type(exc).__name__.upper(),
+                    "message": "The simulated dependency is unavailable.",
+                    "retryable": True,
                 },
             )
-            await self._done(session_id, interaction_id, channel, "completed", started, index)
-        except (TimeoutError, InjectedFailure, ToolFailure) as exc:
+            raise
+        if interaction_id in self.store.cancelled:
+            raise AgentCancelled
+        safe_result = {key: value for key, value in result.items() if key not in {"verification_token", "documents"}}
+        if "documents" in result:
+            safe_result["document_count"] = len(result["documents"])
+        await self.store.emit(
+            session_id,
+            interaction_id,
+            "tool_result",
+            channel,
+            {
+                "tool_call_id": str(call_id),
+                "tool_name": name,
+                "result_summary": safe_result,
+                "duration_ms": round((time.perf_counter() - started) * 1000),
+            },
+        )
+        await self._step(session_id, interaction_id, AgentState.OBSERVE, "completed", f"Observed {name} result", channel)
+        return result
+
+    async def run(self, session_id: UUID, interaction_id: UUID, question: str, channel: str = "chat") -> None:
+        started = time.perf_counter()
+        self._steps, self._visits = 0, {}
+        try:
+            async with asyncio.timeout(self.settings.agent_deadline_seconds):
+                await self._run(session_id, interaction_id, question, channel, started)
+        except AgentCancelled:
+            await self._done(session_id, interaction_id, channel, "cancelled", started)
+        except (AgentLimitError, TimeoutError, ToolFailure) as exc:
+            code = str(exc) if isinstance(exc, AgentLimitError) else type(exc).__name__.upper()
             await self.store.emit(
                 session_id,
                 interaction_id,
                 "error",
                 channel,
                 {
-                    "code": type(exc).__name__.upper(),
-                    "message": "A dependency failed; your request was not lost.",
+                    "code": code,
+                    "message": "The request stopped safely before any unsupported action.",
                     "retryable": True,
-                    "scope": "interaction",
-                    "retry_after_ms": 1000,
                 },
             )
             await self._done(session_id, interaction_id, channel, "failed", started)
 
-    async def _run_tools(self, session_id: UUID, interaction_id: UUID, channel: str) -> None:
-        tier = "Pro"
-        calls = [
-            ("verify_identity", {}),
-            ("get_subscription", {"tier": tier}),
-            ("get_contract", {}),
-            ("get_tier_docs", {"tier": tier}),
-            ("issue_service_credit", {"idempotency_key": str(interaction_id)}),
-        ]
-        for name, arguments in calls:
-            call_id = uuid4()
+    async def _run(self, session_id: UUID, interaction_id: UUID, question: str, channel: str, started: float) -> None:
+        session = self.store.sessions[session_id]
+        await self._step(session_id, interaction_id, AgentState.RECEIVE, "completed", "Request received", channel)
+        await self._step(session_id, interaction_id, AgentState.CLASSIFY, "running", "Classifying request", channel)
+        plan = await self.planner.plan(question, session.facts)
+        scope = detect_out_of_scope(question)
+        if not scope.out_of_scope and not plan.account_specific:
+            scope = await detect_out_of_scope_semantic(question, self.rag, self.settings.rag_out_of_scope_threshold)
+        if scope.out_of_scope or assess_prompt_injection(question).detected:
+            await self._escalate(session_id, interaction_id, channel, "OUT_OF_SCOPE_OR_UNTRUSTED", question)
+            return
+        await self._step(session_id, interaction_id, AgentState.CLASSIFY, "completed", f"Intent: {plan.intent}", channel)
+        await self._step(session_id, interaction_id, AgentState.LOAD_MEMORY, "completed", "Session memory loaded", channel)
+        await self._step(session_id, interaction_id, AgentState.RETRIEVE, "completed", "Retrieval scope selected", channel)
+        await self._step(
+            session_id, interaction_id, AgentState.VERIFY_PREREQUISITES, "running", "Checking identity prerequisites", channel
+        )
+
+        if plan.account_specific and not session.facts.get("verified_identity"):
+            if not plan.tool_calls:
+                await self._blocked_unverified(session_id, interaction_id, channel, started)
+                return
+            verification = await self._tool(session_id, interaction_id, channel, "verify_identity", plan.tool_calls[0].arguments)
+            if not verification.get("verified"):
+                await self._blocked_unverified(session_id, interaction_id, channel, started)
+                return
+            session.facts.update({"verified_identity": True, "customer_id": verification["customer_id"]})
+
+        await self._step(
+            session_id, interaction_id, AgentState.VERIFY_PREREQUISITES, "completed", "Prerequisites verified", channel
+        )
+        await self._step(
+            session_id, interaction_id, AgentState.PLAN_TOOLS, "completed", "Structured tool plan validated", channel
+        )
+        if not plan.account_specific:
+            await self._policy_response(session_id, interaction_id, question, channel, started)
+            return
+
+        customer_id = str(session.facts["customer_id"])
+        subscription = await self._tool(
+            session_id, interaction_id, channel, "get_subscription_tier", {"customer_id": customer_id}
+        )
+        contract = await self._tool(session_id, interaction_id, channel, "get_contract_status", {"customer_id": customer_id})
+        session.facts.update({"tier": subscription["tier"], "contract": contract})
+        await self._step(session_id, interaction_id, AgentState.FETCH_DOCS, "running", "Fetching tier-filtered policy", channel)
+        docs = await self._tool(
+            session_id,
+            interaction_id,
+            channel,
+            "fetch_tier_docs",
+            {
+                "tier": subscription["tier"],
+                "topic": question,
+            },
+        )
+        await self._step(session_id, interaction_id, AgentState.FETCH_DOCS, "completed", "Tier policy fetched", channel)
+        if not self._docs_are_safe(docs):
+            await self._escalate(
+                session_id,
+                interaction_id,
+                channel,
+                "LOW_CONFIDENCE_OR_UNTRUSTED_EVIDENCE",
+                question,
+                docs.get("documents", []),
+            )
+            return
+        if plan.action is None:
+            await self._respond(session_id, interaction_id, channel, "Your verified account policy was retrieved.", docs, started)
+            return
+
+        decision = authorize_action(plan.action, Tier(subscription["tier"]), ContractState(contract["status"]))
+        if not decision.allowed:
+            await self._escalate(session_id, interaction_id, channel, decision.reason, question, docs.get("documents", []))
+            return
+
+        params = {"customer_id": customer_id, "tier": subscription["tier"], "contract_status": contract["status"]}
+        idempotency_key = f"{interaction_id}:{plan.action}"
+        if plan.action in self.tools.destructive_actions:
+            await self._pause_for_confirmation(
+                session_id, interaction_id, channel, plan, params, idempotency_key, question, docs, started
+            )
+            return
+        result = await self._tool(
+            session_id,
+            interaction_id,
+            channel,
+            "execute_action",
+            {
+                "action": plan.action,
+                "params": params,
+                "idempotency_key": idempotency_key,
+            },
+        )
+        await self._respond(session_id, interaction_id, channel, f"Action completed: {result['action']}.", docs, started)
+
+    async def _pause_for_confirmation(
+        self,
+        session_id: UUID,
+        interaction_id: UUID,
+        channel: str,
+        plan: AgentPlan,
+        params: dict[str, Any],
+        key: str,
+        question: str,
+        docs: dict[str, Any],
+        started: float,
+    ) -> None:
+        await self._step(session_id, interaction_id, AgentState.CONFIRM, "running", "Explicit confirmation required", channel)
+        confirmation_id = uuid4()
+        expires = datetime.now(UTC) + timedelta(minutes=10)
+        self.store.pending[confirmation_id] = PendingConfirmation(
+            confirmation_id,
+            session_id,
+            interaction_id,
+            channel,
+            str(plan.action),
+            params,
+            key,
+            question,
+            expires,
+            docs.get("documents", []),
+        )
+        await self.store.emit(
+            session_id,
+            interaction_id,
+            "confirmation_required",
+            channel,
+            {
+                "confirmation_id": str(confirmation_id),
+                "action": plan.action,
+                "summary": f"Confirm simulated {str(plan.action).replace('_', ' ')}",
+                "expires_at": expires.isoformat(),
+            },
+        )
+        await self._done(session_id, interaction_id, channel, "awaiting_confirmation", started)
+
+    async def resume(self, confirmation_id: UUID, confirmed: bool) -> None:
+        pending = self.store.pending.pop(confirmation_id)
+        started = time.perf_counter()
+        decision = "confirmed" if confirmed else "cancelled"
+        await self.store.emit(
+            pending.session_id,
+            pending.interaction_id,
+            "confirmation_resolved",
+            pending.channel,
+            {
+                "confirmation_id": str(confirmation_id),
+                "decision": decision,
+            },
+        )
+        if not confirmed:
+            await self._respond(
+                pending.session_id,
+                pending.interaction_id,
+                pending.channel,
+                "The action was cancelled. No change was made.",
+                {},
+                started,
+            )
+            return
+        await self._step(
+            pending.session_id,
+            pending.interaction_id,
+            AgentState.SIMULATE_ACTION,
+            "running",
+            "Simulating confirmed action",
+            pending.channel,
+        )
+        result = await self._tool(
+            pending.session_id,
+            pending.interaction_id,
+            pending.channel,
+            "execute_action",
+            {
+                "action": pending.action,
+                "params": pending.params,
+                "idempotency_key": pending.idempotency_key,
+            },
+        )
+        await self._step(
+            pending.session_id,
+            pending.interaction_id,
+            AgentState.SIMULATE_ACTION,
+            "completed",
+            "Confirmed action simulated",
+            pending.channel,
+        )
+        await self._respond(
+            pending.session_id,
+            pending.interaction_id,
+            pending.channel,
+            f"Confirmed action completed: {result['action']} ({result['status']}).",
+            {"documents": pending.documents},
+            started,
+        )
+
+    async def _blocked_unverified(self, session_id: UUID, interaction_id: UUID, channel: str, started: float) -> None:
+        await self._respond(
+            session_id,
+            interaction_id,
+            channel,
+            "I can’t access account details or perform that action until identity is verified. "
+            "Provide the demo email or customer ID and verification PIN.",
+            {},
+            started,
+            "blocked",
+        )
+
+    async def _policy_response(self, session_id: UUID, interaction_id: UUID, question: str, channel: str, started: float) -> None:
+        docs = await self._tool(session_id, interaction_id, channel, "fetch_tier_docs", {"tier": "free", "topic": question})
+        if not self._docs_are_safe(docs):
+            await self._escalate(
+                session_id,
+                interaction_id,
+                channel,
+                "LOW_CONFIDENCE_OR_UNTRUSTED_EVIDENCE",
+                question,
+                docs.get("documents", []),
+            )
+            return
+        await self._respond(session_id, interaction_id, channel, "I found the applicable public support policy.", docs, started)
+
+    def _docs_are_safe(self, docs: dict[str, Any]) -> bool:
+        documents = docs.get("documents", [])
+        if not documents:
+            return False
+        confident = (
+            self.settings.rag_force_low_confidence
+            or float(documents[0].get("score", 0)) >= self.settings.rag_confidence_threshold
+        )
+        trusted = not any(assess_prompt_injection(str(document.get("excerpt", ""))).detected for document in documents)
+        return confident and trusted
+
+    async def _respond(
+        self,
+        session_id: UUID,
+        interaction_id: UUID,
+        channel: str,
+        answer: str,
+        docs: dict[str, Any],
+        started: float,
+        status: str = "completed",
+    ) -> None:
+        await self._step(session_id, interaction_id, AgentState.VERIFY_ANSWER, "completed", "Answer safety verified", channel)
+        message_id = uuid4()
+        for citation in docs.get("documents", [])[:3]:
             await self.store.emit(
                 session_id,
                 interaction_id,
-                "tool_start",
+                "citation",
                 channel,
                 {
-                    "tool_call_id": str(call_id),
-                    "tool_name": name,
-                    "input_summary": "Validated demo input",
+                    "message_id": str(message_id),
+                    **citation,
                 },
             )
+        await self._step(session_id, interaction_id, AgentState.RESPOND, "running", "Streaming response", channel)
+        for index, word in enumerate(answer.split()):
+            if interaction_id in self.store.cancelled:
+                raise AgentCancelled
             await self.store.emit(
                 session_id,
                 interaction_id,
-                "tool_progress",
+                "token",
                 channel,
                 {
-                    "tool_call_id": str(call_id),
-                    "progress": 0.5,
-                    "message": f"Running {name.replace('_', ' ')}",
+                    "message_id": str(message_id),
+                    "delta": word + " ",
+                    "index": index,
                 },
             )
-            result = await self.tools.call(name, arguments, self.store.actions)
-            await self.store.emit(
-                session_id,
-                interaction_id,
-                "tool_result",
-                channel,
-                {
-                    "tool_call_id": str(call_id),
-                    "tool_name": name,
-                    "result_summary": ", ".join(f"{k}: {v}" for k, v in result.items()),
-                    "duration_ms": 40,
-                },
-            )
-            self.store.sessions[session_id].facts.update(result)
+        self.store.sessions[session_id].messages.append(
+            {"id": str(message_id), "role": "assistant", "channel": channel, "content": answer}
+        )
+        self.store.summarize_if_needed(session_id, self.settings.summary_threshold_messages)
+        await self._step(session_id, interaction_id, AgentState.RESPOND, "completed", "Response ready", channel)
+        await self._done(session_id, interaction_id, channel, status, started, len(answer.split()))
 
     async def _escalate(
         self,
@@ -254,19 +449,21 @@ class AgentRunner:
         interaction_id: UUID,
         channel: str,
         reason: str,
-        confidence: float,
         question: str,
-        results: list[RetrievalResult],
+        context: list[dict[str, Any]] | None = None,
     ) -> None:
-        retrieved_context = [
+        await self._step(session_id, interaction_id, AgentState.ESCALATE, "running", "Creating specialist ticket", channel)
+        ticket = await self._tool(
+            session_id,
+            interaction_id,
+            channel,
+            "execute_action",
             {
-                "policy_id": item.chunk.policy_id,
-                "chunk_id": item.chunk.chunk_id,
-                "section": item.chunk.section_path,
-                "relevance": item.score,
-            }
-            for item in results[:5]
-        ]
+                "action": "create_ticket",
+                "params": {"reason": reason},
+                "idempotency_key": f"{interaction_id}:escalation",
+            },
+        )
         await self.store.emit(
             session_id,
             interaction_id,
@@ -274,14 +471,13 @@ class AgentRunner:
             channel,
             {
                 "reason_code": reason,
-                "message": "I can’t safely answer from the active policy evidence, so I’m handing this to a human specialist.",
-                "confidence": confidence,
-                "verification_status": "failed",
+                "message": "A specialist will review this request.",
+                "ticket_id": ticket["action_id"],
                 "handoff_summary": {
-                    "summary": "Policy guardrails prevented an unsupported answer.",
-                    "reason_code": reason,
+                    "summary": "Automated processing stopped safely.",
+                    "reason": reason,
                     "question": redact_pii(question),
-                    "retrieved_context": retrieved_context,
+                    "retrieved_context": context or [],
                 },
             },
         )

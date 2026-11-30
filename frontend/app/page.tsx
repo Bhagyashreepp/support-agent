@@ -29,6 +29,9 @@ export default function Home() {
           events={support.events}
           busy={support.busy}
           onSend={(text) => void support.submit(text)}
+          onConfirm={(event, decision) => void support.confirm(event, decision)}
+          onStop={() => void support.stop()}
+          onRegenerate={() => void support.regenerate()}
         />
         <ObservabilityDrawer events={support.events} />
       </div>
