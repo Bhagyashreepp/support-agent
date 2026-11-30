@@ -13,6 +13,7 @@ from app.guardrails import assess_prompt_injection, detect_out_of_scope, detect_
 from app.observability.models import InteractionTrace
 from app.observability.service import SYSTEM_PROMPT, PriceTable, safe
 from app.rag.service import RAGService
+from app.resilience import ResilientCall, RetryPolicy, UpstreamRateLimited, UpstreamUnavailable
 from app.services.store import MemoryStore, PendingConfirmation
 from app.tools.mock_tools import MockTools, ToolFailure
 from app.tools.models import ContractState, Tier
@@ -49,13 +50,22 @@ class AgentRunner:
     settings: Settings
 
     def __post_init__(self) -> None:
+        policy = RetryPolicy(
+            timeout_seconds=self.settings.upstream_timeout_seconds,
+            max_attempts=self.settings.upstream_max_attempts,
+            base_delay_seconds=self.settings.upstream_backoff_seconds,
+        )
+        # The session is supplied at run time; this default service is replaced there with
+        # a session-scoped embeddings breaker before retrieval begins.
+        self.rag = RAGService()
         self.tools = MockTools(
             self.settings.failure_mode,
             latency_seconds=None,
             latency_ms_min=self.settings.tool_latency_ms_min,
             latency_ms_max=self.settings.tool_latency_ms_max,
+            rag=self.rag,
         )
-        self.rag = RAGService()
+        self._retry_policy = policy
         self.planner = ScriptedPlanner()
         self._steps = 0
         self._visits: dict[str, int] = {}
@@ -123,9 +133,28 @@ class AgentRunner:
             },
         )
         started = time.perf_counter()
+        breaker = self.store.breaker(
+            session_id, "tools", self.settings.circuit_failure_threshold, self.settings.circuit_recovery_seconds
+        )
+        policy = RetryPolicy(
+            timeout_seconds=self.settings.upstream_timeout_seconds,
+            max_attempts=2,
+            base_delay_seconds=self.settings.upstream_backoff_seconds,
+        )
+
+        async def invoke() -> dict[str, Any]:
+            chaos = self.store.chaos[session_id]
+            if chaos.enabled("tool_failure", name):
+                raise ToolFailure(f"Injected {name} failure")
+            if chaos.enabled("vector_db_down") and name == "fetch_tier_docs":
+                raise UpstreamUnavailable("vector_db", "injected")
+            return await self.tools.call(name, arguments, self.store.actions)
+
         try:
-            result = await self.tools.call(name, arguments, self.store.actions)
-        except ToolFailure as exc:
+            # execute_action is retryable only because its required idempotency key is stable.
+            idempotent = name != "execute_action" or bool(arguments.get("idempotency_key"))
+            result = await ResilientCall("tools", breaker, policy).run(invoke, idempotent=idempotent)
+        except (ToolFailure, UpstreamUnavailable) as exc:
             await self.store.emit(
                 session_id,
                 interaction_id,
@@ -139,6 +168,7 @@ class AgentRunner:
                     "retryable": True,
                 },
             )
+            await self._resilience_trace(session_id, interaction_id, channel, "tools", "failed")
             raise
         if interaction_id in self.store.cancelled:
             raise AgentCancelled
@@ -178,6 +208,27 @@ class AgentRunner:
             self.store.put_trace(session_id, trace)
         await self._step(session_id, interaction_id, AgentState.OBSERVE, "completed", f"Observed {name} result", channel)
         return result
+
+    async def _resilience_trace(
+        self, session_id: UUID, interaction_id: UUID, channel: str, upstream: str, outcome: str
+    ) -> None:
+        breaker = self.store.breaker(session_id, upstream)
+        chaos = self.store.chaos[session_id]
+        await self.store.emit(
+            session_id,
+            interaction_id,
+            "trace",
+            channel,
+            {
+                "span": "upstream_resilience",
+                "attributes": {
+                    "upstream": upstream,
+                    "outcome": outcome,
+                    "circuit_state": breaker.state.value,
+                    "chaos": sorted(chaos.modes),
+                },
+            },
+        )
 
     @staticmethod
     def _summarize_tool_input(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -219,13 +270,32 @@ class AgentRunner:
             },
         )
         self.store.put_trace(session_id, trace)
+        embedding_breaker = self.store.breaker(
+            session_id,
+            "embeddings",
+            self.settings.circuit_failure_threshold,
+            self.settings.circuit_recovery_seconds,
+        )
+        self.rag.embedding_resilience = ResilientCall("embeddings", embedding_breaker, self._retry_policy)
         self._steps, self._visits = 0, {}
         try:
             async with asyncio.timeout(self.settings.agent_deadline_seconds):
                 await self._run(session_id, interaction_id, question, channel, started)
         except AgentCancelled:
             await self._done(session_id, interaction_id, channel, "cancelled", started)
-        except (AgentLimitError, TimeoutError, ToolFailure) as exc:
+        except (AgentLimitError, TimeoutError, ToolFailure, UpstreamUnavailable) as exc:
+            if isinstance(exc, (ToolFailure, UpstreamUnavailable)):
+                await self._degraded(
+                    session_id,
+                    interaction_id,
+                    channel,
+                    "I couldn’t complete that dependency safely after retrying. "
+                    "I’ve prepared a specialist handoff; no action was duplicated.",
+                    "UPSTREAM_UNAVAILABLE",
+                    question,
+                    started,
+                )
+                return
             code = str(exc) if isinstance(exc, AgentLimitError) else type(exc).__name__.upper()
             await self.store.emit(
                 session_id,
@@ -243,6 +313,60 @@ class AgentRunner:
     async def _run(self, session_id: UUID, interaction_id: UUID, question: str, channel: str, started: float) -> None:
         session = self.store.sessions[session_id]
         await self._step(session_id, interaction_id, AgentState.RECEIVE, "completed", "Request received", channel)
+        chaos = self.store.chaos[session_id]
+        if chaos.enabled("slow_response"):
+            await self._resilience_trace(session_id, interaction_id, channel, "llm", "chaos_slow_response")
+            await asyncio.sleep(self.settings.chaos_slow_response_seconds)
+        if chaos.enabled("llm_timeout") or chaos.enabled("llm_rate_limit"):
+            breaker = self.store.breaker(session_id, "llm")
+            policy = RetryPolicy(
+                timeout_seconds=self.settings.upstream_timeout_seconds,
+                max_attempts=self.settings.upstream_max_attempts,
+                base_delay_seconds=self.settings.upstream_backoff_seconds,
+            )
+
+            async def fail_llm() -> None:
+                if chaos.enabled("llm_rate_limit"):
+                    raise UpstreamRateLimited("llm", self.settings.upstream_backoff_seconds)
+                raise UpstreamUnavailable("llm", "timeout")
+
+            try:
+                await ResilientCall("llm", breaker, policy).run(fail_llm)
+            except UpstreamUnavailable:
+                await self._resilience_trace(session_id, interaction_id, channel, "llm", "degraded")
+                await self._degraded(
+                    session_id,
+                    interaction_id,
+                    channel,
+                    "I’m sorry—the AI service is taking too long or is rate-limited after retrying. "
+                    "You can retry, or I can escalate this to a specialist.",
+                    "LLM_UNAVAILABLE",
+                    question,
+                    started,
+                )
+                return
+        if chaos.enabled("vector_db_down"):
+            breaker = self.store.breaker(session_id, "vector_db")
+            breaker.failure()
+            breaker.failure()
+            await self._resilience_trace(session_id, interaction_id, channel, "vector_db", "degraded")
+            known = (
+                " Your verified identity and account facts are still safely available."
+                if session.facts.get("verified_identity")
+                else ""
+            )
+            await self._degraded(
+                session_id,
+                interaction_id,
+                channel,
+                "The policy search service is temporarily unavailable, so I won’t guess from missing sources."
+                + known
+                + " I can escalate this for a grounded answer.",
+                "VECTOR_DB_UNAVAILABLE",
+                question,
+                started,
+            )
+            return
         await self._step(session_id, interaction_id, AgentState.CLASSIFY, "running", "Classifying request", channel)
         plan = await self.planner.plan(question, session.facts)
         scope = detect_out_of_scope(question)
@@ -623,6 +747,47 @@ class AgentRunner:
             trace.guardrails.setdefault("groundedness", {})["passed"] = False
             self.store.put_trace(session_id, trace)
         await self._done(session_id, interaction_id, channel, "escalated", time.perf_counter())
+
+    async def _degraded(
+        self,
+        session_id: UUID,
+        interaction_id: UUID,
+        channel: str,
+        message: str,
+        reason: str,
+        question: str,
+        started: float,
+    ) -> None:
+        message_id = uuid4()
+        await self.store.emit(
+            session_id, interaction_id, "token", channel, {"message_id": str(message_id), "delta": message}
+        )
+        self.store.sessions[session_id].messages.append(
+            {"id": str(message_id), "role": "assistant", "channel": channel, "content": message}
+        )
+        await self.store.emit(
+            session_id,
+            interaction_id,
+            "escalation",
+            channel,
+            {
+                "reason_code": reason,
+                "message": "A specialist handoff is available.",
+                "ticket_id": f"pending_{interaction_id.hex[:12]}",
+                "handoff_summary": {
+                    "summary": "An upstream dependency remained unavailable after bounded retries.",
+                    "reason": reason,
+                    "question": redact_pii(question),
+                    "retrieved_context": [],
+                },
+            },
+        )
+        trace = self.store.get_trace(session_id, interaction_id)
+        if trace:
+            trace.final_answer = message
+            trace.messages.append({"role": "assistant", "content": message})
+            self.store.put_trace(session_id, trace)
+        await self._done(session_id, interaction_id, channel, "failed", started, len(message.split()))
 
     async def _done(
         self, session_id: UUID, interaction_id: UUID, channel: str, status: str, started: float, tokens: int = 0

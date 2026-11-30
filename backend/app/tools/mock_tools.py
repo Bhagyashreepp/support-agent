@@ -44,6 +44,7 @@ class MockTools:
         latency_seconds: float | None = 0.01,
         latency_ms_min: int = 0,
         latency_ms_max: int = 0,
+        rag: RAGService | None = None,
     ) -> None:
         self.failure_mode = failure_mode
         self.latency_seconds = latency_seconds
@@ -51,7 +52,7 @@ class MockTools:
         self.latency_ms_max = latency_ms_max
         self._random = random.Random(42)
         self._attempts: dict[str, int] = {}
-        self.rag = RAGService()
+        self.rag = rag or RAGService()
 
     async def _run(self, name: str, operation: Callable[[], Awaitable[T]], retries: int = 2) -> T:
         for attempt in range(retries + 1):

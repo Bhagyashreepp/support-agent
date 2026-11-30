@@ -28,6 +28,18 @@ class ConfirmationInput(BaseModel):
     decision: str = Field(pattern="^(confirm|cancel)$")
 
 
+class ChaosInput(BaseModel):
+    session_id: UUID
+    mode: str = Field(
+        pattern="^(llm_timeout|llm_rate_limit|tool_failure|vector_db_down|stt_failure|tts_failure|slow_response|reset_all)$"
+    )
+    enabled: bool = True
+    tool: str | None = Field(
+        default=None,
+        pattern="^(verify_identity|get_subscription_tier|get_contract_status|fetch_tier_docs|execute_action)$",
+    )
+
+
 def bearer(authorization: str | None) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401, "Missing session token")
@@ -53,7 +65,39 @@ async def ready(request: Request, settings: Settings = Depends(get_settings)) ->
 @router.post("/sessions", status_code=201)
 async def create_session(settings: Settings = Depends(get_settings)) -> dict[str, object]:
     session = await store.create_session(settings.session_ttl_days, settings.session_secret)
+    for upstream in ("llm", "embeddings", "vector_db", "stt", "tts", "tools"):
+        store.breaker(session.id, upstream, settings.circuit_failure_threshold, settings.circuit_recovery_seconds)
     return {"session_id": session.id, "session_token": session.token, "expires_at": session.expires_at}
+
+
+@router.post("/chaos")
+async def chaos(
+    body: ChaosInput,
+    authorization: str | None = Header(None),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    if not settings.demo_chaos_enabled:
+        raise HTTPException(404, "Not found")
+    store.authorize(body.session_id, bearer(authorization))
+    state = store.chaos[body.session_id]
+    if body.mode == "reset_all":
+        state.modes.clear()
+        state.tool = None
+        for breaker in store.breakers[body.session_id].values():
+            breaker.success()
+    elif body.enabled:
+        state.modes.add(body.mode)
+        if body.mode == "tool_failure":
+            state.tool = body.tool
+    else:
+        state.modes.discard(body.mode)
+        if body.mode == "tool_failure":
+            state.tool = None
+    return {
+        "modes": sorted(state.modes),
+        "tool": state.tool,
+        "breakers": store.breaker_snapshots(body.session_id),
+    }
 
 
 @router.get("/sessions/{session_id}")
@@ -91,6 +135,8 @@ async def delete_session(session_id: UUID, authorization: str | None = Header(No
     store.sessions.pop(session_id, None)
     store.events.pop(session_id, None)
     store.traces.pop(session_id, None)
+    store.chaos.pop(session_id, None)
+    store.breakers.pop(session_id, None)
 
 
 @router.post("/sessions/{session_id}/messages", status_code=202)
@@ -177,6 +223,7 @@ async def traces(
             "metrics": item.metrics,
             "totals": item.totals(),
             "price_table": item.price_table,
+            "breakers": store.breaker_snapshots(session_id),
         }
         for item in items
     ]
@@ -185,7 +232,15 @@ async def traces(
         "output_tokens": sum(int(item.totals()["output_tokens"]) for item in store.traces[session_id].values()),
         "estimated_cost_usd": sum(item.totals()["estimated_cost_usd"] for item in store.traces[session_id].values()),
     }
-    return {"items": summaries, "total": total, "offset": offset, "limit": limit, "session_totals": totals}
+    return {
+        "items": summaries,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "session_totals": totals,
+        "breakers": store.breaker_snapshots(session_id),
+        "chaos": {"modes": sorted(store.chaos[session_id].modes), "tool": store.chaos[session_id].tool},
+    }
 
 
 @router.get("/sessions/{session_id}/traces/{interaction_id}")
@@ -194,7 +249,7 @@ async def trace_detail(session_id: UUID, interaction_id: UUID, authorization: st
     item = store.get_trace(session_id, interaction_id)
     if item is None:
         raise HTTPException(404, "Interaction trace not found")
-    return {**item.model_dump(), "totals": item.totals()}
+    return {**item.model_dump(), "totals": item.totals(), "breakers": store.breaker_snapshots(session_id)}
 
 
 @router.get("/policies")

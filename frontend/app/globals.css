@@ -11,6 +11,61 @@
   --lime: #c8ff59;
   --navy: #102d26;
 }
+
+.chaos-panel {
+  position: relative;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid #46515f;
+  border-radius: 8px;
+}
+.chaos-panel[open] {
+  position: absolute;
+  z-index: 20;
+  top: 3.5rem;
+  right: 9rem;
+  width: 260px;
+  background: #101720;
+  box-shadow: 0 12px 35px #0009;
+}
+.chaos-panel label {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.5rem 0;
+  font-size: 0.8rem;
+}
+.chaos-panel select {
+  max-width: 140px;
+}
+.chaos-panel small {
+  display: block;
+  margin-top: 0.5rem;
+  color: #9ee6c2;
+}
+.resilience-status {
+  padding: 0.75rem;
+  border: 1px solid #31404e;
+  border-radius: 8px;
+}
+.breaker {
+  display: inline-block;
+  margin: 0.15rem;
+  padding: 0.2rem 0.4rem;
+  border-radius: 999px;
+  background: #26313c;
+  font-size: 0.72rem;
+}
+.breaker.open {
+  background: #7b2932;
+}
+.breaker.half_open {
+  background: #765d18;
+}
+.chaos-span {
+  border-left: 3px solid #ffb454;
+  padding-left: 0.5rem;
+  color: #ffcf8a;
+}
 * {
   box-sizing: border-box;
 }

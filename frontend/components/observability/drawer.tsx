@@ -43,6 +43,9 @@ export function ObservabilityDrawer({
   };
   const metrics = detail?.metrics ?? {};
   const tools = detail?.tool_calls ?? [];
+  const resilienceSpans = events.filter(
+    (event) => event.type === "trace" && event.payload.span === "upstream_resilience",
+  );
   return (
     <aside className={`obs ${open ? "open" : ""}`} aria-label="Observability drawer">
       <button
@@ -83,6 +86,20 @@ export function ObservabilityDrawer({
             ))}
           </div>
           {!detail && <p className="empty">Run a chat or voice request to inspect its trace.</p>}
+          <section className="resilience-status" aria-label="Upstream resilience">
+            <h3>Circuit breakers</h3>
+            {(page?.breakers ?? []).map((breaker) => (
+              <span className={`breaker ${breaker.state}`} key={breaker.upstream}>
+                {breaker.upstream}: {breaker.state}
+              </span>
+            ))}
+            {resilienceSpans.slice(-6).map((event) => (
+              <pre className="chaos-span" key={event.event_id}>
+                CHAOS / {String((event.payload.attributes as Record<string, unknown> | undefined)?.upstream)} /{" "}
+                {String((event.payload.attributes as Record<string, unknown> | undefined)?.outcome)}
+              </pre>
+            ))}
+          </section>
           {detail && tab === "Trace" && (
             <div className="trace-sections">
               <section>

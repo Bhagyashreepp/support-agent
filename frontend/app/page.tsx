@@ -6,6 +6,7 @@ import { useSupportSession } from "@/hooks/use-support-session";
 import { HealthIndicator } from "@/components/health-indicator";
 import { DemoAccounts } from "@/components/demo-accounts";
 import { useVoiceSession } from "@/hooks/use-voice-session";
+import { ChaosPanel } from "@/components/chaos-panel";
 export default function Home() {
   const support = useSupportSession();
   const voice = useVoiceSession(support.credentials, support.messages, support.consumeEvent);
@@ -24,6 +25,7 @@ export default function Home() {
             <span className="verified-badge">✓ Verified · {support.facts.customer_id}</span>
           )}
           <DemoAccounts />
+          <ChaosPanel credentials={support.credentials} />
           <HealthIndicator />
           <VoiceControl
             {...voice}

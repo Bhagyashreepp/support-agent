@@ -10,6 +10,7 @@ from app.providers.interfaces import EmbeddingProvider
 from app.providers.mock import MockEmbeddings
 from app.providers.openai import OpenAIEmbeddings
 from app.rag.models import PolicyChunk, RetrievalResult
+from app.resilience import ResilientCall
 
 STOP_WORDS = {
     "a",
@@ -67,6 +68,7 @@ class RAGService:
         settings: Settings | None = None,
         embedding_provider: EmbeddingProvider | None = None,
         chunks: list[PolicyChunk] | None = None,
+        embedding_resilience: ResilientCall[list[list[float]]] | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.embedding_provider = embedding_provider or (
@@ -75,6 +77,7 @@ class RAGService:
             else OpenAIEmbeddings(self.settings.openai_api_key, self.settings.openai_embedding_model)
         )
         self.chunks = chunks if chunks is not None else self._load_index(self.settings.mock_index_path)
+        self.embedding_resilience = embedding_resilience
 
     @staticmethod
     def _load_index(path: Path) -> list[PolicyChunk]:
@@ -87,7 +90,15 @@ class RAGService:
         self, question: str, tier: str | None = None, limit: int | None = None, as_of: date | None = None
     ) -> list[RetrievalResult]:
         as_of = as_of or date.today()
-        query_embedding = (await self.embedding_provider.embed([question]))[0]
+        async def embed() -> list[list[float]]:
+            return await self.embedding_provider.embed([question])
+
+        embeddings = (
+            await self.embedding_resilience.run(embed)
+            if self.embedding_resilience is not None
+            else await embed()
+        )
+        query_embedding = embeddings[0]
         query_terms = terms(question)
         chunk_term_sets = [terms(f"{chunk.title} {chunk.section_path} {chunk.text}") for chunk in self.chunks]
         frequencies = Counter(term for chunk_terms in chunk_term_sets for term in chunk_terms)

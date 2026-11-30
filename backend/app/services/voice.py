@@ -16,6 +16,7 @@ from app.core.config import Settings
 from app.providers.interfaces import STTProvider, TTSProvider
 from app.providers.mock import MockSTT, MockTTS
 from app.providers.openai import OpenAISTT, OpenAITTS
+from app.resilience import ResilientCall, RetryPolicy, UpstreamUnavailable
 from app.services.store import MemoryStore
 
 
@@ -272,20 +273,33 @@ class VoiceConnection:
         self.generation_task = asyncio.create_task(self._transcribe_and_answer(audio, scripted_text, utterance_id, generation))
 
     async def _transcribe_and_answer(self, audio: bytes, scripted_text: str | None, utterance_id: UUID, generation: int) -> None:
-        if not self.stt_breaker.allow():
-            await self._error("stt_unavailable", "Server speech recognition is recovering.", "web_speech")
-            return
+        breaker = self.store.breaker(
+            self.session_id, "stt", self.settings.circuit_failure_threshold, self.settings.circuit_recovery_seconds
+        )
+        policy = RetryPolicy(
+            timeout_seconds=self.settings.upstream_timeout_seconds,
+            max_attempts=self.settings.upstream_max_attempts,
+            base_delay_seconds=self.settings.upstream_backoff_seconds,
+        )
+
+        async def transcribe() -> str:
+            if self.store.chaos[self.session_id].enabled("stt_failure"):
+                raise UpstreamUnavailable("stt", "injected")
+            return await self.stt.transcribe(audio, scripted_text)
         try:
             stt_started = time.perf_counter()
-            transcript = await self.stt.transcribe(audio, scripted_text)
+            transcript = await ResilientCall("stt", breaker, policy).run(transcribe)
             self.stt_latency_ms = round((time.perf_counter() - stt_started) * 1000)
-            self.stt_breaker.success()
         except asyncio.CancelledError:
             raise
         except Exception:
-            self.stt_breaker.failure()
             self.state = VoiceState.IDLE
-            await self._error("stt_unavailable", "Server speech recognition failed.", "web_speech")
+            await self._voice_degraded(
+                "stt",
+                "stt_unavailable",
+                "Server speech recognition failed after retrying. Using browser speech recognition.",
+                "web_speech",
+            )
             return
         if generation != self.generation:
             return
@@ -365,9 +379,9 @@ class VoiceConnection:
             await stream.aclose()
 
     async def _speak(self, text: str, message_id: str, generation: int, interaction_id: UUID) -> None:
-        if not self.tts_breaker.allow():
-            await self._error("tts_unavailable", "Server speech playback is recovering.", "web_speech")
-            return
+        breaker = self.store.breaker(
+            self.session_id, "tts", self.settings.circuit_failure_threshold, self.settings.circuit_recovery_seconds
+        )
         self.state = VoiceState.SPEAKING
         self.active_message_id = message_id
         self.spoken_text = ""
@@ -390,31 +404,56 @@ class VoiceConnection:
             for sentence in sentence_chunks(text):
                 segment = SpeechSegment(sentence, self.played_through_ms, self.played_through_ms)
                 self.speech_segments.append(segment)
-                async for chunk in self.tts.synthesize(sentence):
-                    if generation != self.generation:
-                        return
-                    chunk_sequence += 1
-                    duration = round(len(chunk) / 2 / 16000 * 1000)
-                    self.played_through_ms += duration
-                    segment.end_ms = self.played_through_ms
-                    if self.time_to_first_audio_ms is None:
-                        origin = self.response_wait_started_at or time.monotonic()
-                        self.time_to_first_audio_ms = round((time.monotonic() - origin) * 1000)
-                    await self.send_event(
-                        "voice_audio_chunk",
-                        {
-                            "message_id": message_id,
-                            "chunk_sequence": chunk_sequence,
-                            "duration_ms": duration,
-                            "byte_length": len(chunk),
-                            "time_to_first_audio_ms": self.time_to_first_audio_ms,
-                        },
-                        interaction_id,
-                    )
-                    async with self._send_lock:
-                        await self.websocket.send_bytes(chunk)
+                attempts = self.settings.upstream_max_attempts
+                emitted_for_sentence = False
+                for attempt in range(attempts):
+                    try:
+                        if not breaker.allow() and attempt == 0:
+                            raise UpstreamUnavailable("tts", "circuit_open")
+                        if self.store.chaos[self.session_id].enabled("tts_failure"):
+                            raise UpstreamUnavailable("tts", "injected")
+                        iterator = self.tts.synthesize(sentence).__aiter__()
+                        while True:
+                            try:
+                                chunk = await asyncio.wait_for(
+                                    anext(iterator), timeout=self.settings.upstream_timeout_seconds
+                                )
+                            except StopAsyncIteration:
+                                break
+                            if generation != self.generation:
+                                return
+                            emitted_for_sentence = True
+                            chunk_sequence += 1
+                            duration = round(len(chunk) / 2 / 16000 * 1000)
+                            self.played_through_ms += duration
+                            segment.end_ms = self.played_through_ms
+                            if self.time_to_first_audio_ms is None:
+                                origin = self.response_wait_started_at or time.monotonic()
+                                self.time_to_first_audio_ms = round((time.monotonic() - origin) * 1000)
+                            await self.send_event(
+                                "voice_audio_chunk",
+                                {
+                                    "message_id": message_id,
+                                    "chunk_sequence": chunk_sequence,
+                                    "duration_ms": duration,
+                                    "byte_length": len(chunk),
+                                    "time_to_first_audio_ms": self.time_to_first_audio_ms,
+                                },
+                                interaction_id,
+                            )
+                            async with self._send_lock:
+                                await self.websocket.send_bytes(chunk)
+                        breaker.success()
+                        break
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        breaker.failure()
+                        # Never replay audio already emitted; that would duplicate speech.
+                        if emitted_for_sentence or attempt + 1 >= attempts:
+                            raise
+                        await asyncio.sleep(self.settings.upstream_backoff_seconds * (2**attempt))
                 self.spoken_text = f"{self.spoken_text} {sentence}".strip()
-            self.tts_breaker.success()
             self.state = VoiceState.IDLE
             if self.confirmation_prompt_id is not None:
                 self.armed_confirmation_id = self.confirmation_prompt_id
@@ -437,9 +476,13 @@ class VoiceConnection:
         except asyncio.CancelledError:
             raise
         except Exception:
-            self.tts_breaker.failure()
             self.state = VoiceState.IDLE
-            await self._error("tts_unavailable", "Server speech generation failed.", "web_speech")
+            await self._voice_degraded(
+                "tts",
+                "tts_unavailable",
+                "Server speech generation failed after retrying. Using browser speech, then text chat.",
+                "web_speech",
+            )
 
     async def cancel_active(self, played_through_ms: int, emit: bool = True) -> None:
         task = self.generation_task
@@ -520,3 +563,22 @@ class VoiceConnection:
 
     async def _error(self, code: str, message: str, fallback: str) -> None:
         await self.send_event("voice_error", {"code": code, "message": message, "fallback": fallback, "state": self.state})
+
+    async def _voice_degraded(self, upstream: str, code: str, message: str, fallback: str) -> None:
+        await self.send_event(
+            "trace",
+            {
+                "span": "upstream_resilience",
+                "attributes": {
+                    "upstream": upstream,
+                    "outcome": "degraded",
+                    "circuit_state": self.store.breaker(self.session_id, upstream).state.value,
+                    "chaos": sorted(self.store.chaos[self.session_id].modes),
+                },
+            },
+        )
+        await self._error(code, message, fallback)
+        await self.send_event(
+            "done",
+            {"interaction_id": str(self.interaction_id), "status": "failed", "usage": {"completion_tokens": 0}},
+        )

@@ -35,6 +35,12 @@ export interface TraceDetail extends TraceSummary {
   tool_calls: Array<Record<string, unknown>>;
   guardrails: Record<string, unknown>;
   llm_calls: Array<{ model: string; input_tokens: number; output_tokens: number; estimated_cost_usd: number }>;
+  breakers: BreakerSnapshot[];
+}
+export interface BreakerSnapshot {
+  upstream: string;
+  state: "closed" | "open" | "half_open";
+  failures: number;
 }
 export interface TracePage {
   items: TraceSummary[];
@@ -42,6 +48,25 @@ export interface TracePage {
   offset: number;
   limit: number;
   session_totals: { input_tokens: number; output_tokens: number; estimated_cost_usd: number };
+  breakers: BreakerSnapshot[];
+  chaos: { modes: string[]; tool: string | null };
+}
+export async function setChaos(
+  credentials: SessionCredentials,
+  mode: string,
+  enabled = true,
+  tool?: string,
+): Promise<{ modes: string[]; tool: string | null; breakers: BreakerSnapshot[] }> {
+  const response = await fetch(`${API}/api/v1/chaos`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${credentials.session_token}` },
+    body: JSON.stringify({ session_id: credentials.session_id, mode, enabled, tool }),
+  });
+  return (await checked(response)).json() as Promise<{
+    modes: string[];
+    tool: string | null;
+    breakers: BreakerSnapshot[];
+  }>;
 }
 async function checked(response: Response): Promise<Response> {
   if (response.ok) return response;

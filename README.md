@@ -151,7 +151,11 @@ To inspect the refund demo, click **Refund my last invoice**, open **Demo accoun
 
 ## Resilience and failure injection
 
-Set `FAILURE_MODE` to `tool_<tool_name>` for a persistent failure or `tool_<tool_name>_once` for a retryable transient failure (for example, `tool_get_contract_status_once`). Failures emit safe typed errors and a terminal `done`.
+Every LLM, embeddings, vector DB, STT, TTS, and tool call is bounded by a timeout and a closed/open/half-open circuit breaker. Idempotent reads use bounded exponential backoff with jitter and honor `Retry-After`; a write is retried only when it carries a stable idempotency key. Breaker state and marked failure-injection spans appear in **Observe**. Failures produce safe messages and every interaction emits terminal `done`; raw provider errors and stack traces are never sent to clients.
+
+Set `DEMO_CHAOS_ENABLED=true` to expose authenticated `POST /api/v1/chaos`. Chaos is isolated per signed session. In the UI, open **Chaos lab**, select `LLM timeout`, `LLM rate limit`, `Vector DB down`, `STT failure`, `TTS failure`, `Slow response`, or a specific failing tool, and then run a chat or voice turn. Chat shows the friendly degraded response or escalation; voice falls back to browser speech and then text. Open **Observe** to see the orange `CHAOS` span and breaker state. Click **Reset all** before the next scenario. When disabled, the endpoint deliberately returns 404.
+
+Set `FAILURE_MODE` to `tool_<tool_name>` for a process-wide development failure or `tool_<tool_name>_once` for a retryable transient failure (for example, `tool_get_contract_status_once`). Prefer the session-scoped panel for reviewer demos.
 
 `TOOL_LATENCY_MS_MIN` and `TOOL_LATENCY_MS_MAX` control deterministic demo pacing (defaults: 400–900 ms) so live steps are visible. Automated tests set both to `0`.
 

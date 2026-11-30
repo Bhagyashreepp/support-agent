@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     agent_deadline_seconds: float = Field(default=30.0, gt=0, le=300)
     tool_latency_ms_min: int = Field(default=400, ge=0, le=10_000)
     tool_latency_ms_max: int = Field(default=900, ge=0, le=10_000)
+    upstream_timeout_seconds: float = Field(default=8.0, gt=0, le=60)
+    upstream_max_attempts: int = Field(default=3, ge=1, le=5)
+    upstream_backoff_seconds: float = Field(default=0.1, ge=0, le=5)
+    circuit_failure_threshold: int = Field(default=2, ge=1, le=10)
+    circuit_recovery_seconds: float = Field(default=5.0, ge=0, le=300)
+    chaos_slow_response_seconds: float = Field(default=1.5, ge=0, le=15)
 
     @field_validator("database_url")
     @classmethod

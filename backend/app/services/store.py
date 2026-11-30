@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from app.events.models import Channel, EventType, SupportEvent
 from app.guardrails.redaction import redact_pii
 from app.observability.models import InteractionTrace
+from app.resilience import CircuitBreaker
 
 
 @dataclass
@@ -40,6 +41,15 @@ class PendingConfirmation:
     documents: list[dict[str, Any]] = field(default_factory=list)
 
 
+@dataclass
+class ChaosState:
+    modes: set[str] = field(default_factory=set)
+    tool: str | None = None
+
+    def enabled(self, mode: str, tool: str | None = None) -> bool:
+        return mode in self.modes and (mode != "tool_failure" or self.tool in {None, tool})
+
+
 class MemoryStore:
     """Mock-first persistence adapter mirroring the SQL persistence contract."""
 
@@ -51,8 +61,20 @@ class MemoryStore:
         self.actions: dict[str, dict[str, Any]] = {}
         self.pending: dict[UUID, PendingConfirmation] = {}
         self.traces: dict[UUID, dict[UUID, InteractionTrace]] = defaultdict(dict)
+        self.chaos: dict[UUID, ChaosState] = defaultdict(ChaosState)
+        self.breakers: dict[UUID, dict[str, CircuitBreaker]] = defaultdict(dict)
         self._lock = asyncio.Lock()
         self._session_secret = "local-development-secret-at-least-32-characters"
+
+    def breaker(self, session_id: UUID, upstream: str, threshold: int = 2, recovery: float = 5.0) -> CircuitBreaker:
+        if upstream not in self.breakers[session_id]:
+            self.breakers[session_id][upstream] = CircuitBreaker(
+                upstream, failure_threshold=threshold, recovery_seconds=recovery
+            )
+        return self.breakers[session_id][upstream]
+
+    def breaker_snapshots(self, session_id: UUID) -> list[dict[str, object]]:
+        return [item.snapshot() for item in self.breakers[session_id].values()]
 
     def _sign(self, session_id: UUID, expires_at: datetime) -> str:
         payload = f"{session_id}.{int(expires_at.timestamp())}"
