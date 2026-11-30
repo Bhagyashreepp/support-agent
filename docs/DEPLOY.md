@@ -1,67 +1,108 @@
 # Deployment: Vercel + Render
 
-The repository includes a root `render.yaml`; that is the canonical Render Blueprint path. The checked-in services are deployment scaffolding, not proof of a live deployment.
+The canonical Render Blueprint is [`/render.yaml`](../render.yaml). It builds the backend Docker image from the repository root so the image includes the policy corpus and versioned price table, provisions Render PostgreSQL, runs Alembic before deploy, and checks `/api/v1/health/live`. The canonical Vercel project configuration is [`/frontend/vercel.json`](../frontend/vercel.json).
 
-## 1. Database
+This is a demo deployment. Sessions, replay events, and traces currently use an in-memory runtime adapter, so an API restart clears them. Keep one Render API instance until the SQL repository and cross-instance fan-out are implemented.
 
-Use PostgreSQL 16 with the `vector` extension. Render’s selected database plan must permit pgvector. If its lifecycle or extension support is unsuitable, create a Neon pgvector database and set the API’s `DATABASE_URL` to its pooled PostgreSQL URL; the application normalizes `postgresql://` to the async driver form.
+## 1. Create the Render Blueprint
 
-Free database plans may expire, suspend, or be deleted after inactivity. Treat the demo as disposable, keep policy sources in Git, and re-run migrations/ingestion after recreation. Do not rely on the current in-memory session adapter for durable or multi-instance conversations.
+1. Push the repository to a Git host supported by Render.
+2. In Render, choose **New > Blueprint**, select the repository, and use the repository-root `render.yaml`.
+3. Review the `acme-support-api` web service and `acme-support-db` PostgreSQL database. The API uses a production, non-root Python 3.11 image and listens on Render's `PORT`; Uvicorn supports HTTP/SSE and WebSocket connections.
+4. Before the first deploy, set `CORS_ORIGINS_RAW` to the exact Vercel production origin, for example `https://support.example.com`. Add exact preview origins only when reviewers need them; wildcards fail production startup.
+5. Leave `SESSION_SECRET` and `ADMIN_TOKEN` as generated values. Do not copy either into Vercel or source control.
+6. Leave `MOCK_LLM=true` for the deterministic keyless demo. To use OpenAI, set it to `false` and add `OPENAI_API_KEY` as a secret.
+7. Deploy. The Blueprint's pre-deploy command runs `alembic upgrade head`; readiness remains unhealthy until PostgreSQL has the `vector` extension and the configured provider is usable.
 
-Run:
+The first Alembic migration creates the pgvector extension. The database is private to Render (`ipAllowList: []`). If the selected Render plan no longer offers pgvector or its lifecycle is unsuitable, use Neon as described below.
+
+## 2. Deploy `frontend/` to Vercel
+
+1. Import the same repository into Vercel.
+2. Set **Root Directory** to `frontend`. Vercel reads `frontend/vercel.json` and runs `npm ci` followed by the Next.js production build.
+3. Configure `NEXT_PUBLIC_API_URL=https://<render-service>.onrender.com`.
+4. Configure `NEXT_PUBLIC_WS_URL=wss://<render-service>.onrender.com`.
+5. Deploy, then copy the final production origin into Render's `CORS_ORIGINS_RAW` and redeploy the API if it changed.
+
+`NEXT_PUBLIC_*` values are shipped to every browser. Only service locations belong there—never provider keys, database URLs, session secrets, or admin tokens. Hosted microphone access requires HTTPS and the voice transport must use WSS.
+
+## 3. Production environment variables
+
+| Variable | Service | Required / production value | Secret | Purpose |
+| --- | --- | --- | --- | --- |
+| `ENVIRONMENT` | Render | `production` | No | Enables fail-closed production validation. |
+| `DATABASE_URL` | Render | Blueprint database connection or Neon pooled URL | Yes | PostgreSQL/pgvector connection; `postgresql://` is normalized for asyncpg. |
+| `SESSION_SECRET` | Render | Generated value, 32+ characters | Yes | Signs session tokens; rotation invalidates existing sessions. |
+| `ADMIN_TOKEN` | Render | Generated value, 32+ characters | Yes | Protects ingestion; send only as `X-Admin-Token`. |
+| `CORS_ORIGINS_RAW` | Render | Exact comma-separated Vercel origins | No | Browser origin allowlist; `*` is rejected in production. |
+| `MOCK_LLM` | Render | `true` for demo; `false` for OpenAI | No | Keeps the keyless deployment deterministic when enabled. |
+| `OPENAI_API_KEY` | Render | Required only when `MOCK_LLM=false` | Yes | Server-side provider credential. |
+| `DEMO_CHAOS_ENABLED` | Render | `false` | No | Chaos returns 404 when disabled; production rejects enabling it. |
+| `RATE_LIMIT_PER_IP` | Render | `120` (tune after observing traffic) | No | HTTP requests per source IP per 60 seconds. |
+| `RATE_LIMIT_PER_SESSION` | Render | `60` | No | Authenticated session requests per 60 seconds. Voice has a separate quota. |
+| `DB_POOL_SIZE` | Render | `5` for a small instance | No | Async database pool size. |
+| `LOG_LEVEL` | Render | `INFO` | No | Structured server log level; raw sensitive bodies are not logged. |
+| `NEXT_PUBLIC_API_URL` | Vercel | Render HTTPS origin | Public | Browser HTTP/SSE base URL. |
+| `NEXT_PUBLIC_WS_URL` | Vercel | Render WSS origin | Public | Browser voice WebSocket base URL. |
+
+The remaining tuning variables are documented in `.env.example`. Enter Render secrets in its dashboard or generate them from the Blueprint; enter Vercel variables in Project Settings. Do not use committed `.env` files in either service.
+
+## 4. Post-deploy ingestion
+
+After every new database, migration, or policy corpus update, use the Render service shell:
 
 ```bash
-cd backend
-alembic upgrade head
-python -m app.rag.ingest
+cd /app/backend && python -m app.rag.ingest
 ```
 
-## 2. Render API
+Alternatively, invoke the protected route from a trusted terminal:
 
-Create a Blueprint from the repository root so Render discovers `/render.yaml`. Configure:
+```bash
+curl --fail-with-body --request POST \
+  --header "X-Admin-Token: $ADMIN_TOKEN" \
+  https://<render-service>.onrender.com/api/v1/admin/policies/ingest
+```
 
-- `DATABASE_URL` — Render or Neon PostgreSQL connection string.
-- `SESSION_SECRET` — generated, at least 32 random characters; changing it expires sessions.
-- `CORS_ORIGINS_RAW` — exact Vercel production and preview origins, comma-separated.
-- `MOCK_LLM=true` for the keyless deterministic demo, or `false` with `OPENAI_API_KEY`.
-- `ADMIN_TOKEN` — random secret used only for authenticated policy ingestion.
-- `DEMO_CHAOS_ENABLED=false` in public production unless reviewer access is intentionally enabled.
-
-Health endpoints are `/api/v1/health/live` and `/api/v1/health/ready`. The latter requires database, pgvector, and provider configuration.
-
-Render free services cold-start after inactivity. The first API/voice request can therefore take tens of seconds; keep the user-visible reconnect/slow-response state and warm the readiness endpoint immediately before a recorded demo. Free WebSocket and request-duration limits can change, so confirm the current plan before launch.
-
-## 3. Vercel frontend
-
-Import the repository, set the root directory to `frontend`, and configure:
-
-- `NEXT_PUBLIC_API_URL=https://<render-api-host>`
-- `NEXT_PUBLIC_WS_URL=wss://<render-api-host>`
-
-These variables are public browser configuration—never put provider, database, admin, or session secrets in `NEXT_PUBLIC_*`. Hosted microphone access requires HTTPS, and voice must use WSS.
-
-## 4. Release order
-
-1. Provision PostgreSQL/pgvector.
-2. Deploy the Render API and run Alembic migrations.
-3. Run authenticated ingestion or the one-off ingestion command.
-4. Deploy Vercel with the Render HTTPS/WSS endpoints.
-5. Add the exact Vercel origins to `CORS_ORIGINS_RAW` and redeploy the API.
-6. Keep one API instance until the SQL session/event repository and cross-instance fan-out are implemented.
+Ingestion is checksum-idempotent. The admin route uses constant-time token comparison, is covered by the global IP rate limit, and returns 401 without the secret. Rotate `ADMIN_TOKEN` if it is exposed.
 
 ## 5. Smoke test
 
 ```bash
-curl -fsS https://<render-api-host>/api/v1/health/live
-curl -fsS https://<render-api-host>/api/v1/health/ready
-curl -fsS https://<render-api-host>/api/v1/demo-accounts
+curl -fsS https://<render-service>.onrender.com/api/v1/health/live
+curl -fsS https://<render-service>.onrender.com/api/v1/health/ready
+curl -fsS https://<render-service>.onrender.com/api/v1/demo-accounts
+curl -i --request POST \
+  --header "Content-Type: application/json" \
+  --data '{"session_id":"00000000-0000-4000-8000-000000000000","mode":"reset_all"}' \
+  https://<render-service>.onrender.com/api/v1/chaos
+curl -i --request POST https://<render-service>.onrender.com/api/v1/admin/policies/ingest
 ```
 
-Then create a browser session, complete the refund confirmation flow, refresh to verify event replay, run one voice simulation, inspect a trace, and verify that `/api/v1/chaos` returns 404 when chaos is disabled.
+The first two calls should report healthy/ready. The unauthenticated chaos call should be 404 and ingestion should be 401. In the browser, create a session, complete the refund confirmation flow, reconnect SSE, run a voice turn, and inspect the redacted trace drawer.
+
+## Free-tier caveats
+
+- Free Render web services can spin down after inactivity. The first HTTP or WebSocket connection may take tens of seconds and can time out while the service wakes. Open `/api/v1/health/ready` before a recorded demo and let the UI's reconnect state remain visible.
+- Provider plan names, limits, and availability can change. Confirm current Render terms before launch; the checked-in `plan: free` is not a guarantee of availability.
+- Free PostgreSQL databases may expire, suspend, or be deleted. Keep policy sources in Git, treat demo data as disposable, and rehearse replacement. Never rely on a free database as the only copy of production data.
+- A service restart clears the current in-memory conversation/session adapter even if PostgreSQL remains available. This limitation is why the Blueprint stays at one instance.
+
+## Swap Render PostgreSQL for Neon
+
+1. Create a Neon project and database in a region near the Render service.
+2. In Neon's SQL editor run `CREATE EXTENSION IF NOT EXISTS vector;` (the migration also attempts this).
+3. Copy the pooled, TLS-enabled PostgreSQL connection string.
+4. In the Render API environment, replace `DATABASE_URL` with that Neon URL. Remove the `fromDatabase` binding in a private Blueprint fork if later Blueprint syncs would overwrite it.
+5. Redeploy; the application converts the `postgresql://` prefix for asyncpg.
+6. Run `cd /app/backend && alembic upgrade head`, then run the ingestion command above.
+7. Confirm `/api/v1/health/ready` reports `database` and `vector_extension` as `true` before deleting the Render database.
+
+Neon can also suspend compute on free plans, so the first database-backed readiness or ingestion request may be slower. Keep TLS parameters from Neon's supplied URL intact.
 
 ## Rollback and recovery
 
-- Roll back API/frontend deploys independently from their provider dashboards.
-- Alembic migrations must be reviewed before downgrade; do not destroy a production database to roll back code.
-- If the free database expired, provision a replacement, set `DATABASE_URL`, migrate, and re-ingest the corpus.
-- If `SESSION_SECRET` was lost or rotated, existing demo sessions are intentionally invalid; create new sessions.
+- Roll back API and frontend deploys independently in their provider dashboards.
+- Review Alembic changes before any downgrade; do not destroy a database to roll back application code.
+- If the database expired, provision a replacement, update `DATABASE_URL`, migrate, and re-ingest.
+- If `SESSION_SECRET` is lost or rotated, existing sessions are intentionally invalid. Create new sessions.
+- If `ADMIN_TOKEN` is rotated, update only the operator workflow; the browser never needs it.

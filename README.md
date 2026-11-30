@@ -235,7 +235,7 @@ Contract tests validate `shared/events/schema.json` against the shared fixtures 
 
 ## Deployment
 
-The root [render.yaml](render.yaml) is the canonical Render Blueprint. Deploy `frontend/` to Vercel and the API to Render; use a pgvector-capable PostgreSQL service or Neon through `DATABASE_URL`. Hosted voice requires HTTPS/WSS. Cold starts, database-expiry caveats, environment variables, migration/ingestion, smoke tests, and the Neon swap are in [docs/DEPLOY.md](docs/DEPLOY.md).
+The root [render.yaml](render.yaml) is the canonical Render Blueprint: it builds the non-root backend image with WebSocket support, provisions PostgreSQL/pgvector, runs migrations, and configures a liveness check. Deploy `frontend/` to Vercel using [frontend/vercel.json](frontend/vercel.json). Hosted voice requires HTTPS/WSS. The production environment table, exact CORS setup, protected post-deploy ingestion command, rate limits, cold starts, database-expiry caveats, and Neon `DATABASE_URL` swap are in [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Alternatives considered
 

@@ -1,16 +1,37 @@
 services:
   - type: web
-    name: support-agent-api
+    name: acme-support-api
     runtime: docker
     dockerfilePath: ./backend/Dockerfile
-    dockerContext: ./backend
+    dockerContext: .
+    plan: free
+    autoDeploy: false
     healthCheckPath: /api/v1/health/live
+    preDeployCommand: cd /app/backend && alembic upgrade head
     envVars:
+      - key: ENVIRONMENT
+        value: production
       - key: MOCK_LLM
         value: true
+      - key: DEMO_CHAOS_ENABLED
+        value: false
       - key: DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: acme-support-db
+          property: connectionString
       - key: SESSION_SECRET
+        generateValue: true
+      - key: ADMIN_TOKEN
         generateValue: true
       - key: CORS_ORIGINS_RAW
         sync: false
+      - key: RATE_LIMIT_PER_IP
+        value: 120
+      - key: RATE_LIMIT_PER_SESSION
+        value: 60
+databases:
+  - name: acme-support-db
+    plan: free
+    databaseName: support
+    user: support
+    ipAllowList: []

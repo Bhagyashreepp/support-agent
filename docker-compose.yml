@@ -17,11 +17,14 @@ services:
       retries: 15
   backend:
     profiles: ["app"]
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     environment:
       DATABASE_URL: postgresql+asyncpg://support:support@db:5432/support
       MOCK_LLM: "true"
       SESSION_SECRET: local-development-secret-at-least-32-characters
+      PORT: "8000"
     ports: ["${API_PORT:-8000}:8000"]
     depends_on:
       db:

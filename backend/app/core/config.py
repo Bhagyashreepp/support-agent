@@ -71,8 +71,15 @@ class Settings(BaseSettings):
     def validate_provider_credentials(self) -> "Settings":
         if not self.mock_llm and not self.openai_api_key:
             raise ValueError("OPENAI_API_KEY is required when MOCK_LLM=false")
-        if self.environment != "development" and len(self.session_secret) < 32:
-            raise ValueError("SESSION_SECRET must contain at least 32 characters outside development")
+        if self.environment != "development":
+            if len(self.session_secret) < 32 or self.session_secret.startswith("local-"):
+                raise ValueError("SESSION_SECRET must be a non-default value of at least 32 characters outside development")
+            if len(self.admin_token) < 32 or self.admin_token.startswith("local-"):
+                raise ValueError("ADMIN_TOKEN must be a non-default value of at least 32 characters outside development")
+            if self.demo_chaos_enabled:
+                raise ValueError("DEMO_CHAOS_ENABLED must be false outside development")
+            if "*" in self.cors_origins:
+                raise ValueError("CORS_ORIGINS_RAW must use exact origins outside development")
         if self.tool_latency_ms_max < self.tool_latency_ms_min:
             raise ValueError("TOOL_LATENCY_MS_MAX must be greater than or equal to TOOL_LATENCY_MS_MIN")
         return self
