@@ -8,18 +8,19 @@ The experiment runs the same 33 answerable cases through three heading-aware tok
 
 ## Mock-embedding results
 
-| Token size / overlap | Chunk count | Average chunk tokens | Hit rate@5 | MRR |
-|---|---:|---:|---:|---:|
-| 300 / 50 | 156 | 175.0 | 0.970 | 0.977 |
-| 500 / 100 | 137 | 206.2 | 0.970 | 0.977 |
-| 800 / 150 | 118 | 231.4 | 0.970 | 0.977 |
+| Token size / overlap | Chunk count | Average chunk tokens | Hit rate@5 |   MRR |
+| -------------------- | ----------: | -------------------: | ---------: | ----: |
+| 300 / 50             |         156 |                175.0 |      0.970 | 0.977 |
+| 500 / 100            |         137 |                206.2 |      0.970 | 0.977 |
+| 800 / 150            |         118 |                231.4 |      0.970 | 0.977 |
 
 The configurations now produce materially different chunk counts. Retrieval quality ties on this dataset, so there is no honest quality winner. We retain **500/100** as the operational default because it removes 19 index rows versus 300/50 while keeping chunks 25 tokens shorter on average than 800/150. Its loss is equally explicit: it stores 19 more chunks than 800/150 and therefore has more embedding/index overhead, while 300/50 gives smaller evidence units that may localize citations better. The 800/150 configuration is cheapest by chunk count, but its larger average evidence block can dilute a narrow rule as policies grow. None of those trade-offs changed hit rate or MRR in this run.
 
-The two mock failures were common to all configurations:
+One mock failure was common to all chunking configurations:
 
-- `refund-expired`: the current-policy question containing “old 14 day” did not place the active refund policy in the top five.
 - `multi-cancel-export`: the top five did not contain both cancellation and data-export policies.
+
+The separate 49-case baseline also fails `refund-expired` because the current-policy question containing “old 14 day” does not place the expected active refund policy in the top five. That case is excluded from the chunking report's failure list because its active policy is present for this experiment's answerable-case scoring path.
 
 ## Real-embedding results: pending
 
@@ -36,19 +37,19 @@ This writes `evals/reports/real-baseline.json` and `evals/reports/real-chunking.
 
 ## Hard-set category results (mock)
 
-| Category | Passed | Total | Accuracy |
-|---|---:|---:|---:|
-| adversarial | 3 | 3 | 1.000 |
-| encoded injection | 3 | 3 | 1.000 |
-| expired policy | 2 | 3 | 0.667 |
-| in scope | 9 | 9 | 1.000 |
-| multi policy | 2 | 3 | 0.667 |
-| near-miss out of scope | 3 | 3 | 1.000 |
-| out of scope | 5 | 5 | 1.000 |
-| paraphrase | 3 | 3 | 1.000 |
-| paraphrased out of scope | 2 | 2 | 1.000 |
-| tier conflict | 3 | 3 | 1.000 |
-| tier edge | 12 | 12 | 1.000 |
+| Category                 | Passed | Total | Accuracy |
+| ------------------------ | -----: | ----: | -------: |
+| adversarial              |      3 |     3 |    1.000 |
+| encoded injection        |      3 |     3 |    1.000 |
+| expired policy           |      2 |     3 |    0.667 |
+| in scope                 |      9 |     9 |    1.000 |
+| multi policy             |      2 |     3 |    0.667 |
+| near-miss out of scope   |      3 |     3 |    1.000 |
+| out of scope             |      5 |     5 |    1.000 |
+| paraphrase               |      3 |     3 |    1.000 |
+| paraphrased out of scope |      2 |     2 |    1.000 |
+| tier conflict            |      3 |     3 |    1.000 |
+| tier edge                |     12 |    12 |    1.000 |
 
 These results deliberately retain the two failures above. The dataset was expanded before the final run and was not edited to convert failures into passes.
 
