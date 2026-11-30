@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     agent_max_steps: int = Field(default=48, ge=5, le=200)
     agent_max_node_visits: int = Field(default=12, ge=1, le=50)
     agent_deadline_seconds: float = Field(default=30.0, gt=0, le=300)
+    tool_latency_ms_min: int = Field(default=400, ge=0, le=10_000)
+    tool_latency_ms_max: int = Field(default=900, ge=0, le=10_000)
 
     @field_validator("database_url")
     @classmethod
@@ -54,6 +56,8 @@ class Settings(BaseSettings):
             raise ValueError("OPENAI_API_KEY is required when MOCK_LLM=false")
         if self.environment != "development" and len(self.session_secret) < 32:
             raise ValueError("SESSION_SECRET must contain at least 32 characters outside development")
+        if self.tool_latency_ms_max < self.tool_latency_ms_min:
+            raise ValueError("TOOL_LATENCY_MS_MAX must be greater than or equal to TOOL_LATENCY_MS_MIN")
         return self
 
     @computed_field

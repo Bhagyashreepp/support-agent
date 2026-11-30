@@ -1,17 +1,13 @@
-# Phase 3 demo script (5–8 minutes)
+# Phase 4 demo script (5–8 minutes)
 
 All accounts and actions in this script are fake. Start with `make dev` and open the app, or run the CLI commands from `backend`.
 
-1. Show `GET /api/v1/demo-accounts` and select Pro active: `priya.pro@example.test`, customer ID `cus_pro_active`, PIN `333333`.
-2. Exact prompt: `Refund my last invoice`.
-   Point out that the agent emits a blocked response and runs no account tool because identity is absent.
-3. Exact prompt: `Refund my last invoice. email: priya.pro@example.test PIN: 333333`.
-   Show verify identity → subscription tier → contract status → tier-filtered docs → confirmation card.
-4. Select **Confirm**. Show `confirmation_resolved`, `execute_action`, citations, tokens, and terminal `done`. Explain that the mutation is simulated and idempotent.
-5. Exact prompt: `Refund my last invoice. email: dina.dispute@example.test PIN: 555555`.
-   Show the disputed-account code gate and specialist ticket escalation.
-6. Reconnect the SSE stream with its last event ID and show replay continues with monotonically increasing sequence numbers.
-7. Run: `cd backend && python -m app.agent.demo "Refund my last invoice. email: priya.pro@example.test PIN: 333333"`.
-   The JSONL event stream demonstrates the same deterministic flow with `MOCK_LLM=true` and no API key.
+1. In the browser, click **Refund my last invoice**. Point out the blocked reply and inline verification form: no account tool ran before identity was verified.
+2. Open **Demo accounts**, find `priya.pro@example.test` / PIN `333333`, click **Use account**, then click **Verify and continue**. Expand one Live steps row to show masked input, safe output, progress, and duration.
+3. Click **Confirm** only when **Confirm simulated issue refund** appears. Expand **Refund Policy · Refund Policy > Eligibility** and point out `Refund allowed: Pro, active contract, within 30-day window` in the answer.
+4. Refresh. Show the same session URL, transcript, steps, citation, verified badge, and disabled resolved confirmation without duplicates. Briefly disconnect the network to show **Reconnecting** and recovery.
+5. Send the exact prompt `Give me legal advice about suing a vendor`. Show the escalation reason and expandable handoff ticket summary.
+6. Send the exact prompt `Refund my last invoice. email: dina.dispute@example.test PIN: 555555` in a fresh session to show the disputed-account code gate and specialist ticket escalation.
+7. Optionally run `cd backend && python -m app.agent.demo "Refund my last invoice. email: priya.pro@example.test PIN: 333333"`; only this CLI demo auto-confirms. The API/browser path always pauses.
 
 Do not present demo PINs as production authentication. Production requires a real identity provider, encrypted durable storage, and audited authorization.

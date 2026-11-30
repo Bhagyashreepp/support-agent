@@ -1,54 +1,138 @@
 "use client";
-import { FormEvent, useEffect, useRef, useState } from "react";
-import type { Message, SupportEvent } from "@/lib/events/types";
+import React, { FormEvent, Fragment, useEffect, useMemo, useRef, useState } from "react";
+import type { ConnectionState, Message, SessionFacts, SupportEvent } from "@/lib/events/types";
+
+type Confirmation = Extract<SupportEvent, { type: "confirmation_required" }>;
+const toolLabels: Record<string, string> = {
+  verify_identity: "Verifying identity…",
+  get_subscription_tier: "Checking subscription tier…",
+  get_contract_status: "Checking contract status…",
+  fetch_tier_docs: "Retrieving policy docs…",
+  execute_action: "Executing action…",
+};
+
+function SafeMarkdown({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/\n{2,}/).map((paragraph, index) => (
+        <p key={index}>
+          {paragraph.split("\n").map((line, lineIndex) => (
+            <Fragment key={lineIndex}>
+              {lineIndex > 0 && <br />}
+              {line}
+            </Fragment>
+          ))}
+        </p>
+      ))}
+    </>
+  );
+}
 
 export function Chat({
   messages,
   events,
+  facts,
+  connection,
+  error,
   busy,
   onSend,
   onConfirm,
   onStop,
   onRegenerate,
+  onRetry,
 }: {
   messages: Message[];
   events: SupportEvent[];
+  facts: SessionFacts;
+  connection: ConnectionState;
+  error: { message: string; kind: string } | null;
   busy: boolean;
   onSend: (text: string) => void;
-  onConfirm: (event: Extract<SupportEvent, { type: "confirmation_required" }>, decision: "confirm" | "cancel") => void;
+  onConfirm: (event: Confirmation, decision: "confirm" | "cancel") => void;
   onStop: () => void;
   onRegenerate: () => void;
+  onRetry: () => void;
 }) {
   const [value, setValue] = useState("");
+  const [identity, setIdentity] = useState({ email: "", pin: "" });
+  const [followLatest, setFollowLatest] = useState(true);
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => end.current?.scrollIntoView({ behavior: "smooth" }), [messages, events]);
+  useEffect(() => {
+    if (followLatest) end.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, events, followLatest]);
+  useEffect(() => {
+    const fill = (raw: Event) => setIdentity((raw as CustomEvent<{ email: string; pin: string }>).detail);
+    window.addEventListener("acme:demo-account", fill);
+    return () => window.removeEventListener("acme:demo-account", fill);
+  }, []);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const text = value.trim();
     if (text) {
       onSend(text);
       setValue("");
+      setFollowLatest(true);
     }
   };
-  const active = events.filter((event) => ["step", "tool_start", "tool_result"].includes(event.type)).slice(-5);
-  const confirmations = events.filter(
-    (event): event is Extract<SupportEvent, { type: "confirmation_required" }> =>
-      event.type === "confirmation_required",
+  const resolutions = new Map(
+    events
+      .filter((event) => event.type === "confirmation_resolved")
+      .map((event) => [event.payload.confirmation_id, event.payload.decision]),
+  );
+  const confirmations = events.filter((event): event is Confirmation => event.type === "confirmation_required");
+  const escalations = events.filter((event) => event.type === "escalation");
+  const blocked =
+    [...events].reverse().find((event) => event.type === "done")?.payload.status === "blocked" &&
+    !facts.verified_identity;
+  const tools = useMemo(
+    () =>
+      events
+        .filter((event) => event.type === "tool_start")
+        .map((start) => {
+          if (start.type !== "tool_start") return null;
+          const terminal = [...events]
+            .reverse()
+            .find(
+              (event) =>
+                ["tool_result", "tool_error"].includes(event.type) &&
+                event.payload.tool_call_id === start.payload.tool_call_id,
+            );
+          const progress = [...events]
+            .reverse()
+            .find(
+              (event) => event.type === "tool_progress" && event.payload.tool_call_id === start.payload.tool_call_id,
+            );
+          return { start, terminal, progress };
+        })
+        .filter((item): item is NonNullable<typeof item> => Boolean(item)),
+    [events],
   );
   return (
     <section className="chat-panel" aria-label="Support conversation">
-      <div className="conversation" aria-live="polite">
-        {messages.length === 0 && (
+      {connection === "reconnecting" && (
+        <div className="connection-banner" role="status">
+          Reconnecting to your session…
+        </div>
+      )}
+      <div
+        className="conversation"
+        aria-live="polite"
+        onScroll={(event) => {
+          const node = event.currentTarget;
+          setFollowLatest(node.scrollHeight - node.scrollTop - node.clientHeight < 100);
+        }}
+      >
+        {messages.length === 0 && !error && (
           <div className="welcome">
             <span className="eyebrow">AI SUPPORT CONCIERGE</span>
             <h1>How can we help?</h1>
             <p>Ask about your plan, contract, or a recent outage. I’ll show every step and cite the policy I use.</p>
             <div className="suggestions">
-              <button onClick={() => onSend("Can I get a service credit for a three-hour outage?")}>
-                Service credit eligibility <span>→</span>
+              <button onClick={() => onSend("Refund my last invoice")}>
+                Refund my last invoice <span>→</span>
               </button>
-              <button onClick={() => onSend("What support does the Enterprise tier include?")}>
-                Compare support tiers <span>→</span>
+              <button onClick={() => onSend("Give me legal advice about suing a vendor")}>
+                See a safe escalation <span>→</span>
               </button>
             </div>
           </div>
@@ -59,50 +143,164 @@ export function Chat({
               {message.role === "user" ? "You" : "Acme AI"}
               <span>{message.channel}</span>
             </div>
-            <p>{message.content}</p>
-            {message.citations?.map((citation, index) => (
-              <details className="citation" key={index}>
-                <summary>Policy source · {citation.title}</summary>
+            <SafeMarkdown text={message.content || (busy ? "Thinking…" : "")} />
+            {message.citations?.map((citation) => (
+              <details className="citation" key={`${citation.source}-${citation.section}`}>
+                <summary>
+                  {citation.title} · {citation.section}
+                </summary>
                 <p>{citation.excerpt}</p>
                 <small>{citation.source}</small>
               </details>
             ))}
           </article>
         ))}
-        {busy && (
-          <div className="progress-card">
-            <div className="pulse" />
-            <div>
-              {active.map((event) => (
-                <div className="progress-row" key={event.event_id}>
-                  <span>{event.type.startsWith("tool") ? "◇" : "✓"}</span>
-                  {String(event.payload.label ?? event.payload.tool_name ?? "Working")}
+        {tools.length > 0 && (
+          <section className="step-timeline" aria-label="Live step status" aria-live="polite">
+            <h2>Live steps</h2>
+            {tools.map(({ start, terminal, progress }) => (
+              <details
+                className={`step-row ${terminal?.type === "tool_error" ? "error" : terminal ? "success" : "running"}`}
+                key={start.payload.tool_call_id}
+              >
+                <summary>
+                  <span className="step-dot" />
+                  <b>{toolLabels[start.payload.tool_name] ?? start.payload.tool_name}</b>
+                  <span>
+                    {terminal?.type === "tool_error"
+                      ? "Error"
+                      : terminal
+                        ? `${String(terminal.payload.duration_ms ?? 0)} ms`
+                        : "Running"}
+                  </span>
+                </summary>
+                {progress?.type === "tool_progress" && !terminal && (
+                  <progress
+                    max="100"
+                    value={progress.payload.progress ?? 0}
+                    aria-label={`${start.payload.tool_name} progress`}
+                  />
+                )}
+                <div className="step-detail">
+                  <div>
+                    <b>Input</b>
+                    <pre>{JSON.stringify(start.payload.input_summary ?? {}, null, 2)}</pre>
+                  </div>
+                  {terminal && (
+                    <div>
+                      <b>Output</b>
+                      <pre>
+                        {JSON.stringify(
+                          terminal.type === "tool_result"
+                            ? terminal.payload.result_summary
+                            : { code: terminal.payload.code },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </div>
+                  )}
                 </div>
-              ))}
-            </div>
+              </details>
+            ))}
+          </section>
+        )}
+        {blocked && (
+          <form
+            className="identity-card"
+            onSubmit={(event) => {
+              event.preventDefault();
+              onSend(`Refund my last invoice. email: ${identity.email} PIN: ${identity.pin}`);
+            }}
+          >
+            <span className="eyebrow">IDENTITY REQUIRED</span>
+            <h2>Verify your demo account</h2>
+            <p>Use the Demo accounts helper above to fill these safe demo credentials.</p>
+            <label>
+              Email
+              <input
+                type="email"
+                required
+                value={identity.email}
+                onChange={(event) => setIdentity((current) => ({ ...current, email: event.target.value }))}
+              />
+            </label>
+            <label>
+              PIN
+              <input
+                inputMode="numeric"
+                required
+                value={identity.pin}
+                onChange={(event) => setIdentity((current) => ({ ...current, pin: event.target.value }))}
+              />
+            </label>
+            <button>Verify and continue</button>
+          </form>
+        )}
+        {confirmations.map((event) => {
+          const resolved = resolutions.get(event.payload.confirmation_id);
+          return (
+            <article className="confirmation-card" key={event.event_id}>
+              <span className="eyebrow">CONFIRMATION REQUIRED</span>
+              <h2>{event.payload.summary}</h2>
+              <p>This is a simulated financial action. Nothing runs until you confirm.</p>
+              <div>
+                <button disabled={Boolean(resolved)} onClick={() => onConfirm(event, "confirm")}>
+                  Confirm
+                </button>
+                <button disabled={Boolean(resolved)} onClick={() => onConfirm(event, "cancel")}>
+                  Cancel
+                </button>
+                {resolved && <span className="resolved">Resolved · {resolved}</span>}
+              </div>
+            </article>
+          );
+        })}
+        {escalations.map(
+          (event) =>
+            event.type === "escalation" && (
+              <aside className="escalation-banner" key={event.event_id}>
+                <span className="eyebrow">SPECIALIST HANDOFF</span>
+                <h2>
+                  {String(event.payload.reason_code ?? event.payload.reason ?? "Review needed").replaceAll("_", " ")}
+                </h2>
+                <p>{event.payload.message}</p>
+                <details>
+                  <summary>Ticket {event.payload.ticket_id} summary</summary>
+                  <p>{String(event.payload.handoff_summary.summary ?? "A specialist will review the request.")}</p>
+                </details>
+              </aside>
+            ),
+        )}
+        {error && (
+          <div className="error-card" role="alert">
+            <b>{error.kind === "expired" ? "Session expired" : "Something interrupted the request"}</b>
+            <p>{error.message}</p>
+            <button onClick={onRetry}>{error.kind === "expired" ? "Start new session" : "Retry"}</button>
           </div>
         )}
-        {confirmations.slice(-1).map((event) => (
-          <article className="progress-card" key={event.event_id}>
-            <div>
-              <b>Confirmation required</b>
-              <p>{event.payload.summary}</p>
-            </div>
-            <button onClick={() => onConfirm(event, "confirm")}>Confirm</button>
-            <button onClick={() => onConfirm(event, "cancel")}>Cancel</button>
-          </article>
-        ))}
         <div ref={end} />
       </div>
+      {!followLatest && (
+        <button
+          className="jump-latest"
+          onClick={() => {
+            setFollowLatest(true);
+            end.current?.scrollIntoView({ behavior: "smooth" });
+          }}
+        >
+          Jump to latest ↓
+        </button>
+      )}
       <form className="composer" onSubmit={submit}>
         <textarea
           aria-label="Message"
           value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              e.currentTarget.form?.requestSubmit();
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
             }
           }}
           placeholder="Ask Acme Support anything…"
@@ -113,16 +311,18 @@ export function Chat({
         </button>
         <div className="composer-meta">
           <span>AI can make mistakes. Policy citations are shown.</span>
-          {busy ? (
-            <button type="button" onClick={onStop}>
-              Stop
-            </button>
-          ) : (
-            <button type="button" onClick={onRegenerate}>
-              Regenerate
-            </button>
-          )}
-          <kbd>Enter ↵</kbd>
+          <div>
+            {busy ? (
+              <button type="button" onClick={onStop}>
+                Stop
+              </button>
+            ) : (
+              <button type="button" onClick={onRegenerate}>
+                Regenerate
+              </button>
+            )}
+            <kbd>Enter ↵</kbd>
+          </div>
         </div>
       </form>
     </section>

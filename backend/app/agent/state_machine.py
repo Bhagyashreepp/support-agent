@@ -47,7 +47,12 @@ class AgentRunner:
     settings: Settings
 
     def __post_init__(self) -> None:
-        self.tools = MockTools(self.settings.failure_mode)
+        self.tools = MockTools(
+            self.settings.failure_mode,
+            latency_seconds=None,
+            latency_ms_min=self.settings.tool_latency_ms_min,
+            latency_ms_max=self.settings.tool_latency_ms_max,
+        )
         self.rag = RAGService()
         self.planner = ScriptedPlanner()
         self._steps = 0
@@ -82,6 +87,7 @@ class AgentRunner:
     ) -> dict[str, Any]:
         await self._step(session_id, interaction_id, AgentState.EXECUTE_TOOL, "running", f"Executing {name}", channel)
         call_id = uuid4()
+        safe_input = self._summarize_tool_input(name, arguments)
         await self.store.emit(
             session_id,
             interaction_id,
@@ -90,7 +96,7 @@ class AgentRunner:
             {
                 "tool_call_id": str(call_id),
                 "tool_name": name,
-                "input_summary": "Validated typed input",
+                "input_summary": safe_input,
             },
         )
         await self.store.emit(
@@ -100,7 +106,8 @@ class AgentRunner:
             channel,
             {
                 "tool_call_id": str(call_id),
-                "progress": 0.5,
+                "tool_name": name,
+                "progress": 50,
                 "message": f"Running {name.replace('_', ' ')}",
             },
         )
@@ -141,6 +148,24 @@ class AgentRunner:
         )
         await self._step(session_id, interaction_id, AgentState.OBSERVE, "completed", f"Observed {name} result", channel)
         return result
+
+    @staticmethod
+    def _summarize_tool_input(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name == "verify_identity":
+            identity = str(arguments.get("email_or_customer_id", ""))
+            if "@" in identity:
+                local, domain = identity.split("@", 1)
+                identity = f"{local[:2]}***@{domain}"
+            return {"identity": identity, "pin": "••••••"}
+        if name == "execute_action":
+            params = arguments.get("params", {})
+            return {
+                "action": arguments.get("action"),
+                "amount": params.get("amount", "last invoice") if isinstance(params, dict) else "not supplied",
+            }
+        if name == "fetch_tier_docs":
+            return {"tier": arguments.get("tier"), "topic": redact_pii(str(arguments.get("topic", "")))[:120]}
+        return {"customer_id": str(arguments.get("customer_id", ""))[-8:]}
 
     async def run(self, session_id: UUID, interaction_id: UUID, question: str, channel: str = "chat") -> None:
         started = time.perf_counter()
@@ -235,12 +260,23 @@ class AgentRunner:
             await self._respond(session_id, interaction_id, channel, "Your verified account policy was retrieved.", docs, started)
             return
 
-        decision = authorize_action(plan.action, Tier(subscription["tier"]), ContractState(contract["status"]))
+        decision = authorize_action(
+            plan.action,
+            Tier(subscription["tier"]),
+            ContractState(contract["status"]),
+            charge_age_days=3,
+            refund_window_days=int(contract["cancellation_window_days"]),
+        )
         if not decision.allowed:
             await self._escalate(session_id, interaction_id, channel, decision.reason, question, docs.get("documents", []))
             return
 
-        params = {"customer_id": customer_id, "tier": subscription["tier"], "contract_status": contract["status"]}
+        params = {
+            "customer_id": customer_id,
+            "tier": subscription["tier"],
+            "contract_status": contract["status"],
+            "policy_rule": decision.rule,
+        }
         idempotency_key = f"{interaction_id}:{plan.action}"
         if plan.action in self.tools.destructive_actions:
             await self._pause_for_confirmation(
@@ -258,7 +294,9 @@ class AgentRunner:
                 "idempotency_key": idempotency_key,
             },
         )
-        await self._respond(session_id, interaction_id, channel, f"Action completed: {result['action']}.", docs, started)
+        await self._respond(
+            session_id, interaction_id, channel, f"{decision.rule}. Action completed: {result['action']}.", docs, started
+        )
 
     async def _pause_for_confirmation(
         self,
@@ -356,6 +394,7 @@ class AgentRunner:
             pending.session_id,
             pending.interaction_id,
             pending.channel,
+            f"{pending.params.get('policy_rule', 'Policy checks passed')}. "
             f"Confirmed action completed: {result['action']} ({result['status']}).",
             {"documents": pending.documents},
             started,

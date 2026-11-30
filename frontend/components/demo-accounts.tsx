@@ -22,11 +22,23 @@ export function DemoAccounts() {
     <details className="demo-accounts">
       <summary>Demo accounts</summary>
       {accounts.map((account) => (
-        <p key={account.customer_id}>
+        <div className="demo-account" key={account.customer_id}>
           <b>{account.tier}</b> · {account.contract_status}
           <br />
           {account.email} · PIN {account.verification_token}
-        </p>
+          <button
+            type="button"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent("acme:demo-account", {
+                  detail: { email: account.email, pin: account.verification_token },
+                }),
+              );
+            }}
+          >
+            Use account
+          </button>
+        </div>
       ))}
     </details>
   );

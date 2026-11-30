@@ -18,25 +18,32 @@ export default function Home() {
           </div>
         </div>
         <div className="header-actions">
+          {support.facts.verified_identity && (
+            <span className="verified-badge">✓ Verified · {support.facts.customer_id}</span>
+          )}
           <DemoAccounts />
           <HealthIndicator />
-          <VoiceControl credentials={support.credentials} />
+          <VoiceControl />
         </div>
       </header>
       <div className="shell">
         <Chat
           messages={support.messages}
           events={support.events}
+          facts={support.facts}
+          connection={support.connection}
+          error={support.error}
           busy={support.busy}
           onSend={(text) => void support.submit(text)}
           onConfirm={(event, decision) => void support.confirm(event, decision)}
           onStop={() => void support.stop()}
           onRegenerate={() => void support.regenerate()}
+          onRetry={() => void support.retry()}
         />
         <ObservabilityDrawer events={support.events} />
       </div>
       <footer>
-        <span>ACME CLOUD · DEMO ENVIRONMENT · {support.status}</span>
+        <span>ACME CLOUD · DEMO ENVIRONMENT · {support.connection}</span>
         <nav>
           <a href="#">Privacy</a>
           <a href="#">Status</a>

@@ -3,10 +3,35 @@ export interface SessionCredentials {
   session_id: string;
   session_token: string;
 }
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+    public retryAfter?: number,
+  ) {
+    super(message);
+  }
+}
+export interface SessionSnapshot {
+  session_id: string;
+  messages: Array<{ id: string; role: "user" | "assistant"; channel: "chat" | "voice" | "system"; content: string }>;
+  facts: { verified_identity?: boolean; customer_id?: string; tier?: string };
+  expires_at: string;
+}
+async function checked(response: Response): Promise<Response> {
+  if (response.ok) return response;
+  const retryAfter = Number(response.headers.get("Retry-After") ?? 0) || undefined;
+  throw new ApiError(response.status, "The support service could not complete that request.", retryAfter);
+}
 export async function createSession(): Promise<SessionCredentials> {
   const response = await fetch(`${API}/api/v1/sessions`, { method: "POST" });
-  if (!response.ok) throw new Error("Could not start a support session");
-  return response.json() as Promise<SessionCredentials>;
+  return (await checked(response)).json() as Promise<SessionCredentials>;
+}
+export async function getSession(credentials: SessionCredentials): Promise<SessionSnapshot> {
+  const response = await fetch(`${API}/api/v1/sessions/${credentials.session_id}`, {
+    headers: { Authorization: `Bearer ${credentials.session_token}` },
+  });
+  return (await checked(response)).json() as Promise<SessionSnapshot>;
 }
 export async function sendMessage(
   credentials: SessionCredentials,
@@ -17,8 +42,7 @@ export async function sendMessage(
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${credentials.session_token}` },
     body: JSON.stringify({ content, channel: "chat" }),
   });
-  if (!response.ok) throw new Error("Message could not be sent");
-  return response.json() as Promise<{ interaction_id: string }>;
+  return (await checked(response)).json() as Promise<{ interaction_id: string }>;
 }
 export function eventUrl(credentials: SessionCredentials, after = 0): string {
   return `${API}/api/v1/sessions/${credentials.session_id}/events?token=${encodeURIComponent(credentials.session_token)}&after=${after}`;
@@ -37,11 +61,13 @@ export async function resolveConfirmation(
       body: JSON.stringify({ confirmation_id: confirmationId, decision }),
     },
   );
-  if (!response.ok) throw new Error("Confirmation could not be resolved");
+  await checked(response);
 }
 export async function cancelInteraction(credentials: SessionCredentials, interactionId: string): Promise<void> {
-  await fetch(`${API}/api/v1/sessions/${credentials.session_id}/interactions/${interactionId}/cancel`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${credentials.session_token}` },
-  });
+  await checked(
+    await fetch(`${API}/api/v1/sessions/${credentials.session_id}/interactions/${interactionId}/cancel`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${credentials.session_token}` },
+    }),
+  );
 }

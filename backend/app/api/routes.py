@@ -66,6 +66,17 @@ async def get_session(session_id: UUID, authorization: str | None = Header(None)
         "facts": safe_facts,
         "summary": session.summary,
         "expires_at": session.expires_at,
+        "last_sequence": len(store.events[session_id]),
+        "pending_confirmations": [
+            {
+                "confirmation_id": str(item.confirmation_id),
+                "interaction_id": str(item.interaction_id),
+                "action": item.action,
+                "expires_at": item.expires_at,
+            }
+            for item in store.pending.values()
+            if item.session_id == session_id
+        ],
     }
 
 

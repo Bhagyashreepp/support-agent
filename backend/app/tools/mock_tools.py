@@ -1,4 +1,5 @@
 import asyncio
+import random
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 from uuid import uuid4
@@ -6,7 +7,7 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from app.data.customers import find_customer
-from app.rag.service import RAGService
+from app.rag.service import RAGService, terms
 from app.tools.models import (
     ContractOutput,
     CustomerInput,
@@ -37,15 +38,29 @@ class MockTools:
 
     destructive_actions = frozenset({"issue_refund", "cancel_subscription", "upgrade_plan", "service_credit"})
 
-    def __init__(self, failure_mode: str = "", latency_seconds: float = 0.01) -> None:
+    def __init__(
+        self,
+        failure_mode: str = "",
+        latency_seconds: float | None = 0.01,
+        latency_ms_min: int = 0,
+        latency_ms_max: int = 0,
+    ) -> None:
         self.failure_mode = failure_mode
         self.latency_seconds = latency_seconds
+        self.latency_ms_min = latency_ms_min
+        self.latency_ms_max = latency_ms_max
+        self._random = random.Random(42)
         self._attempts: dict[str, int] = {}
         self.rag = RAGService()
 
     async def _run(self, name: str, operation: Callable[[], Awaitable[T]], retries: int = 2) -> T:
         for attempt in range(retries + 1):
-            await asyncio.sleep(self.latency_seconds)
+            delay = (
+                self.latency_seconds
+                if self.latency_seconds is not None
+                else self._random.uniform(self.latency_ms_min, self.latency_ms_max) / 1000
+            )
+            await asyncio.sleep(delay)
             self._attempts[name] = self._attempts.get(name, 0) + 1
             if self.failure_mode == f"tool_{name}":
                 raise ToolFailure(f"Injected {name} failure")
@@ -92,7 +107,40 @@ class MockTools:
 
     async def fetch_tier_docs(self, value: FetchTierDocsInput) -> FetchTierDocsOutput:
         async def operation() -> FetchTierDocsOutput:
-            results = await self.rag.retrieve(value.topic, tier=value.tier.value)
+            raw_terms = terms(value.topic)
+            focused_topic = value.topic
+            required_policy_id: str | None = None
+            for trigger, query, policy_id in (
+                ("refund", "Refund Policy invoice eligibility", "refunds"),
+                ("cancel", "Cancellation Policy monthly plans commitments", "cancellation"),
+                ("upgrade", "Plan Change Policy upgrade eligibility", "plan-changes"),
+                ("credit", "Service Credit Policy outage eligibility", "service-credits"),
+            ):
+                if trigger in raw_terms:
+                    focused_topic = query
+                    required_policy_id = policy_id
+                    break
+            results = await self.rag.retrieve(focused_topic, tier=value.tier.value)
+            topic_terms = terms(focused_topic) - {
+                value.tier.value,
+                "email",
+                "pin",
+                "token",
+                "example",
+                "test",
+                "customer",
+                "id",
+                "last",
+            }
+            relevant = [
+                item
+                for item in results
+                if item.score >= 0.35
+                and len(item.chunk.text.strip()) >= 80
+                and item.chunk.text.strip().casefold() != item.chunk.section_path.strip().casefold()
+                and bool(topic_terms & terms(f"{item.chunk.title} {item.chunk.section_path} {item.chunk.text}"))
+                and (required_policy_id is None or item.chunk.policy_id == required_policy_id)
+            ]
             return FetchTierDocsOutput(
                 tier=value.tier,
                 documents=[
@@ -104,7 +152,7 @@ class MockTools:
                         excerpt=item.chunk.text[:280],
                         score=item.score,
                     )
-                    for item in results
+                    for item in relevant[:3]
                 ],
             )
 

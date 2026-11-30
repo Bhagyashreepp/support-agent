@@ -1,16 +1,22 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   cancelInteraction,
   createSession,
   eventUrl,
+  getSession,
   resolveConfirmation,
   sendMessage,
   type SessionCredentials,
 } from "@/lib/api/client";
-import type { Message, SupportEvent } from "@/lib/events/types";
+import { parseSupportEvent } from "@/lib/events/parser";
+import { initialEventState, reduceSupportEvent, type ChatEventState } from "@/lib/events/reducer";
+import type { ConnectionState, SessionFacts, SupportEvent } from "@/lib/events/types";
 
 const eventNames = [
+  "session_started",
+  "message_created",
   "step",
   "token",
   "tool_start",
@@ -25,99 +31,167 @@ const eventNames = [
   "error",
   "done",
 ];
+const STORAGE_KEY = "acme-support-session";
+type FriendlyError = { message: string; kind: "network" | "rate_limit" | "timeout" | "expired" };
+
+function friendlyError(error: unknown): FriendlyError {
+  if (error instanceof ApiError && [401, 403, 410].includes(error.status))
+    return { message: "This support session expired. Start a new session to continue.", kind: "expired" };
+  if (error instanceof ApiError && error.status === 429)
+    return { message: "Support is busy right now. Please wait a moment and retry.", kind: "rate_limit" };
+  if (error instanceof DOMException && error.name === "AbortError")
+    return { message: "The request timed out safely. Please retry.", kind: "timeout" };
+  return { message: "We lost the connection. Your session is safe; retry when you’re online.", kind: "network" };
+}
+
 export function useSupportSession() {
   const [credentials, setCredentials] = useState<SessionCredentials | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [events, setEvents] = useState<SupportEvent[]>([]);
-  const [status, setStatus] = useState("Connecting securely…");
-  const [busy, setBusy] = useState(false);
-  const seen = useRef(new Set<string>());
+  const [state, setState] = useState<ChatEventState>(() => initialEventState());
+  const [facts, setFacts] = useState<SessionFacts>({});
+  const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [error, setError] = useState<FriendlyError | null>(null);
   const [interactionId, setInteractionId] = useState<string | null>(null);
   const [lastPrompt, setLastPrompt] = useState("");
-  useEffect(() => {
-    void (async () => {
-      const saved = sessionStorage.getItem("acme-session");
-      const next = saved ? (JSON.parse(saved) as SessionCredentials) : await createSession();
-      sessionStorage.setItem("acme-session", JSON.stringify(next));
-      setCredentials(next);
-    })().catch(() => setStatus("Could not connect"));
+  const reconnectAttempt = useRef(0);
+  const initialized = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const sourceRef = useRef<EventSource | null>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const beginSession = useCallback(async (fresh = false) => {
+    setConnection("connecting");
+    setError(null);
+    let saved: SessionCredentials | null = null;
+    if (!fresh) {
+      try {
+        saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as SessionCredentials | null;
+      } catch {
+        saved = null;
+      }
+    }
+    const requested = new URL(window.location.href).searchParams.get("session");
+    if (requested && saved?.session_id !== requested) saved = null;
+    const next = saved ?? (await createSession());
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    const url = new URL(window.location.href);
+    url.searchParams.set("session", next.session_id);
+    window.history.replaceState({}, "", url);
+    const snapshot = await getSession(next);
+    setFacts(snapshot.facts);
+    setState(initialEventState(snapshot.messages.filter((message) => message.role === "user")));
+    setCredentials(next);
   }, []);
+
+  useEffect(() => {
+    if (initialized.current) return;
+    initialized.current = true;
+    void beginSession().catch((cause) => {
+      const next = friendlyError(cause);
+      setError(next);
+      setConnection(next.kind === "expired" ? "expired" : "offline");
+    });
+  }, [beginSession]);
+
   useEffect(() => {
     if (!credentials) return;
-    const source = new EventSource(eventUrl(credentials));
-    source.onopen = () => setStatus("Online · Mock mode");
-    source.onerror = () => setStatus("Reconnecting…");
-    const consume = (raw: MessageEvent<string>) => {
-      const event = JSON.parse(raw.data) as SupportEvent;
-      if (seen.current.has(event.event_id)) return;
-      seen.current.add(event.event_id);
-      setEvents((old) => [...old.slice(-199), event]);
-      if (event.type === "token") {
-        const id = String(event.payload.message_id);
-        const delta = String(event.payload.delta);
-        setMessages((old) => {
-          const index = old.findIndex((message) => message.id === id);
-          if (index < 0) return [...old, { id, role: "assistant", channel: event.channel, content: delta }];
-          const copy = [...old];
-          copy[index] = { ...copy[index], content: copy[index].content + delta };
-          return copy;
-        });
-      }
-      if (event.type === "citation") {
-        const id = String(event.payload.message_id);
-        setMessages((old) =>
-          old.map((message) =>
-            message.id === id
-              ? {
-                  ...message,
-                  citations: [
-                    ...(message.citations ?? []),
-                    {
-                      title: String(event.payload.title),
-                      excerpt: String(event.payload.excerpt),
-                      source: String(event.payload.source),
-                    },
-                  ],
-                }
-              : message,
-          ),
-        );
-      }
-      if (event.type === "escalation")
-        setMessages((old) => [
-          ...old,
-          { id: event.event_id, role: "assistant", channel: event.channel, content: String(event.payload.message) },
-        ]);
-      if (event.type === "done" && event.payload.status !== "awaiting_confirmation") setBusy(false);
+    let closed = false;
+    const connect = () => {
+      if (closed) return;
+      const source = new EventSource(eventUrl(credentials, stateRef.current.lastSequence));
+      sourceRef.current = source;
+      source.onopen = () => {
+        reconnectAttempt.current = 0;
+        setConnection("online");
+      };
+      const consume = (raw: MessageEvent<string>) => {
+        const event = parseSupportEvent(raw.data);
+        if (!event) return;
+        setState((current) => reduceSupportEvent(current, event));
+        if (
+          event.type === "tool_result" &&
+          event.payload.tool_name === "verify_identity" &&
+          event.payload.result_summary?.verified
+        )
+          setFacts((current) => ({
+            ...current,
+            verified_identity: true,
+            customer_id: String(event.payload.result_summary?.customer_id ?? ""),
+          }));
+        if (event.type === "error")
+          setError({ message: event.payload.message, kind: event.payload.code === "TIMEOUT" ? "timeout" : "network" });
+      };
+      eventNames.forEach((name) => source.addEventListener(name, consume as EventListener));
+      source.onerror = () => {
+        source.close();
+        if (closed) return;
+        setConnection("reconnecting");
+        timer.current = setTimeout(connect, Math.min(8000, 500 * 2 ** reconnectAttempt.current++));
+      };
     };
-    eventNames.forEach((name) => source.addEventListener(name, consume as EventListener));
-    return () => source.close();
+    connect();
+    return () => {
+      closed = true;
+      sourceRef.current?.close();
+      if (timer.current) clearTimeout(timer.current);
+    };
   }, [credentials]);
+
   const submit = useCallback(
     async (content: string) => {
-      if (!credentials || busy) return;
-      setMessages((old) => [...old, { id: crypto.randomUUID(), role: "user", channel: "chat", content }]);
-      setBusy(true);
+      if (!credentials || stateRef.current.busy) return;
+      setError(null);
+      setLastPrompt(content);
+      setState((current) => ({
+        ...current,
+        busy: true,
+        messages: [...current.messages, { id: crypto.randomUUID(), role: "user", channel: "chat", content }],
+      }));
       try {
-        setLastPrompt(content);
         const result = await sendMessage(credentials, content);
         setInteractionId(result.interaction_id);
-      } catch {
-        setBusy(false);
-        setStatus("Send failed · Try again");
+      } catch (cause) {
+        const next = friendlyError(cause);
+        setError(next);
+        setState((current) => ({ ...current, busy: false }));
+        if (next.kind === "expired") setConnection("expired");
       }
     },
-    [credentials, busy],
+    [credentials],
   );
+
   const confirm = useCallback(
     async (event: Extract<SupportEvent, { type: "confirmation_required" }>, decision: "confirm" | "cancel") => {
       if (!credentials) return;
-      await resolveConfirmation(credentials, event.interaction_id, event.payload.confirmation_id, decision);
+      setError(null);
+      try {
+        await resolveConfirmation(credentials, event.interaction_id, event.payload.confirmation_id, decision);
+      } catch (cause) {
+        setError(friendlyError(cause));
+      }
     },
     [credentials],
   );
   const stop = useCallback(async () => {
     if (credentials && interactionId) await cancelInteraction(credentials, interactionId);
   }, [credentials, interactionId]);
-  return { credentials, messages, events, status, busy, submit, confirm, stop, regenerate: () => submit(lastPrompt) };
+  const retry = useCallback(() => {
+    if (error?.kind === "expired") void beginSession(true);
+    else if (lastPrompt) void submit(lastPrompt);
+    else void beginSession();
+  }, [beginSession, error, lastPrompt, submit]);
+  return {
+    credentials,
+    messages: state.messages,
+    events: state.events,
+    facts,
+    connection,
+    error,
+    busy: state.busy,
+    submit,
+    confirm,
+    stop,
+    retry,
+    regenerate: () => submit(lastPrompt),
+  };
 }

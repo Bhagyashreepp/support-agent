@@ -46,6 +46,8 @@ def test_refund_full_chain_confirmation_and_replay() -> None:
         tool_names = [event.payload["tool_name"] for event in events if event.type == "tool_result"]
         assert tool_names == ["verify_identity", "get_subscription_tier", "get_contract_status", "fetch_tier_docs"]
         confirmation = next(event for event in events if event.type == "confirmation_required")
+        assert not any(event.type == "tool_result" and event.payload["tool_name"] == "execute_action" for event in events)
+        assert events[-1].payload["status"] == "awaiting_confirmation"
         resumed = client.post(
             f"/api/v1/sessions/{created['session_id']}/interactions/{interaction_id}/confirmation",
             headers=headers,
@@ -54,6 +56,9 @@ def test_refund_full_chain_confirmation_and_replay() -> None:
         assert resumed.status_code == 202
         assert any(event.type == "tool_result" and event.payload["tool_name"] == "execute_action" for event in events)
         assert events[-1].type == "done" and events[-1].payload["status"] == "completed"
+        final_message = store.sessions[UUID(created["session_id"])].messages[-1]["content"]
+        assert "Refund allowed: Pro, active contract, within 30-day window" in final_message
+        assert all(len(event.payload["excerpt"].strip()) >= 80 for event in events if event.type == "citation")
         assert [event.sequence for event in events] == list(range(1, len(events) + 1))
 
 

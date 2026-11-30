@@ -70,6 +70,17 @@ Typed tools are `verify_identity`, `get_subscription_tier`, `get_contract_status
 
 API routes are `POST /api/v1/sessions`, `POST /api/v1/sessions/{id}/messages`, `GET /api/v1/sessions/{id}/events`, `POST /api/v1/sessions/{id}/interactions/{interaction_id}/confirmation`, and the corresponding `/cancel` route. `GET /api/v1/demo-accounts` exposes the eight fake accounts below. Session tokens are expiry-bound HMAC signatures. SSE supports `Last-Event-ID`, and the same async event generator supplies SSE replay/live delivery and voice WebSocket event delivery.
 
+The Phase 4 browser client stores the signed session token locally, puts the non-secret session ID in the URL, and rebuilds messages, live steps, citations, escalations, verified identity, and confirmation resolution from replayed server events. It ignores unsupported schema versions, deduplicates sequence/event IDs, reconnects with an exponential backoff cursor, and displays safe error states for network loss, rate limiting, timeouts, and expired sessions. Markdown is rendered as inert text with line/paragraph formatting; raw HTML is never interpreted.
+
+### Phase 4 click-through
+
+1. Start the app with `MOCK_LLM=true`, open `http://localhost:3000`, and click **Refund my last invoice**. The blocked reply and inline identity form demonstrate that account tools cannot run before verification.
+2. Open **Demo accounts**, find `priya.pro@example.test`, click **Use account**, then click **Verify and continue**. Watch **Live steps** show identity, tier, contract, and policy retrieval; expand a row to inspect its redacted input/output and duration.
+3. On **Confirm simulated issue refund**, click **Confirm**. The final answer states `Refund allowed: Pro, active contract, within 30-day window`; expand the **Refund Policy · Refund Policy > Eligibility** citation chip. Refresh the page: the URL session ID, verified badge, transcript, steps, citation, and disabled resolved confirmation remain without duplicate events.
+4. Start another refund and click **Cancel** on the confirmation card to see a resolved cancellation with no action. During a streamed response, click **Stop**; after it settles, click **Regenerate** to repeat the last prompt.
+5. Send `Give me legal advice about suing a vendor` to see the specialist escalation banner, reason, and expandable handoff ticket summary.
+6. To inspect resilience, disconnect the network briefly for the visible **Reconnecting** banner. Server 429, timeout, and expired-token responses show friendly retry cards rather than raw errors. **Voice · soon** is disabled and **Observe** is the collapsed Phase 6 placeholder.
+
 | Tier | Customer ID | Email | PIN | Contract |
 |---|---|---|---|---|
 | Free | `cus_free_active` | `freya.free@example.test` | `111111` | active |
@@ -97,6 +108,8 @@ The browser captures microphone chunks and sends them over WS. Provider-neutral 
 ## Resilience and failure injection
 
 Set `FAILURE_MODE` to `tool_<tool_name>` for a persistent failure or `tool_<tool_name>_once` for a retryable transient failure (for example, `tool_get_contract_status_once`). Failures emit safe typed errors and a terminal `done`.
+
+`TOOL_LATENCY_MS_MIN` and `TOOL_LATENCY_MS_MAX` control deterministic demo pacing (defaults: 400–900 ms) so live steps are visible. Automated tests set both to `0`.
 
 ## Security and privacy
 

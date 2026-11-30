@@ -9,6 +9,7 @@ node_modules/
 *.egg-info/
 coverage/
 playwright-report/
+test-results/
 *.pyc
 .DS_Store
 backend/.rag-index.json

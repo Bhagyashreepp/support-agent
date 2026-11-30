@@ -13,11 +13,24 @@ type Envelope<T extends string, P> = {
 export type SupportEvent =
   | Envelope<"session_started", { expires_at: string }>
   | Envelope<"message_created", { message_id: string; role: "user" | "assistant" }>
-  | Envelope<"step", { label: string; state?: string }>
+  | Envelope<
+      "step",
+      { step_id: string; label: string; status: "running" | "completed" | "error"; duration_ms?: number }
+    >
   | Envelope<"token", { message_id: string; delta: string }>
   | Envelope<
       "tool_start" | "tool_progress" | "tool_result" | "tool_error",
-      { tool_name: string; status?: string; progress?: number; result?: unknown; code?: string }
+      {
+        tool_call_id: string;
+        tool_name: string;
+        status?: string;
+        progress?: number;
+        message?: string;
+        input_summary?: Record<string, unknown>;
+        result_summary?: Record<string, unknown>;
+        duration_ms?: number;
+        code?: string;
+      }
     >
   | Envelope<
       "confirmation_required",
@@ -43,7 +56,13 @@ export type SupportEvent =
     >
   | Envelope<
       "escalation",
-      { reason: string; message: string; ticket_id: string; handoff_summary: Record<string, unknown> }
+      {
+        reason?: string;
+        reason_code?: string;
+        message: string;
+        ticket_id: string;
+        handoff_summary: Record<string, unknown>;
+      }
     >
   | Envelope<"trace", { span: string; duration_ms?: number; attributes?: Record<string, unknown> }>
   | Envelope<"error", { code: string; message: string; retryable: boolean }>
@@ -70,5 +89,13 @@ export interface Message {
   role: "user" | "assistant";
   content: string;
   channel: Channel;
-  citations?: Array<{ title: string; excerpt: string; source: string }>;
+  citations?: Array<{ title: string; section: string; excerpt: string; source: string }>;
+}
+
+export type ConnectionState = "connecting" | "online" | "reconnecting" | "offline" | "expired";
+
+export interface SessionFacts {
+  verified_identity?: boolean;
+  customer_id?: string;
+  tier?: string;
 }

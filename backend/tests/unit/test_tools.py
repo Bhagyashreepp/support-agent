@@ -41,10 +41,27 @@ async def test_tool_failure_and_retry() -> None:
 @pytest.mark.parametrize("customer", DEMO_CUSTOMERS)
 @pytest.mark.parametrize("action", ["issue_refund", "cancel_subscription", "upgrade_plan", "create_ticket", "service_credit"])
 def test_permission_matrix(customer, action: str) -> None:
-    decision = authorize_action(action, customer.tier, customer.contract_status)
+    decision = authorize_action(
+        action,
+        customer.tier,
+        customer.contract_status,
+        charge_age_days=3,
+        refund_window_days=customer.cancellation_window_days,
+    )
     if action == "create_ticket":
         assert decision.allowed
     if customer.contract_status == ContractState.IN_DISPUTE and action != "create_ticket":
         assert not decision.allowed
     if customer.contract_status in {ContractState.EXPIRED, ContractState.CANCELLED} and action != "create_ticket":
         assert not decision.allowed
+
+
+def test_refund_window_is_enforced_and_rule_is_explained() -> None:
+    allowed = authorize_action(
+        "issue_refund", Tier.PRO, ContractState.ACTIVE, charge_age_days=3, refund_window_days=30
+    )
+    expired = authorize_action(
+        "issue_refund", Tier.PRO, ContractState.ACTIVE, charge_age_days=31, refund_window_days=30
+    )
+    assert allowed.allowed and allowed.rule == "Refund allowed: Pro, active contract, within 30-day window"
+    assert not expired.allowed and expired.reason == "REFUND_WINDOW_EXPIRED"
