@@ -80,9 +80,17 @@ export type SupportEvent =
       { utterance_id: string; message_id: string; text: string }
     >
   | Envelope<"voice_response_started", { message_id: string; format: string; sample_rate: number }>
-  | Envelope<"voice_response_interrupted", { message_id: string; reason: string; played_through_ms: number }>
+  | Envelope<
+      "voice_audio_chunk",
+      { message_id: string; chunk_sequence: number; duration_ms: number; byte_length: number }
+    >
+  | Envelope<
+      "voice_response_interrupted",
+      { message_id: string; reason: string; played_through_ms: number; truncated_content?: string }
+    >
   | Envelope<"voice_response_completed", { duration_ms: number }>
-  | Envelope<"voice_error", { code: string; message: string; fallback: "web_speech" | "text" }>;
+  | Envelope<"voice_error", { code: string; message: string; fallback: "web_speech" | "text" }>
+  | Envelope<"voice_heartbeat", { state: string; pong?: boolean }>;
 
 export interface Message {
   id: string;

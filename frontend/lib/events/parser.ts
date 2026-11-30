@@ -22,9 +22,11 @@ const supported = new Set([
   "voice_transcript_partial",
   "voice_transcript_final",
   "voice_response_started",
+  "voice_audio_chunk",
   "voice_response_interrupted",
   "voice_response_completed",
   "voice_error",
+  "voice_heartbeat",
 ]);
 
 export function parseSupportEvent(raw: string): SupportEvent | null {

@@ -1,3 +1,5 @@
+import io
+import wave
 from collections.abc import AsyncIterator, Sequence
 
 from openai import AsyncOpenAI
@@ -35,3 +37,52 @@ class OpenAIEmbeddings:
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         response = await self.client.embeddings.create(model=self.model, input=list(texts))
         return [item.embedding for item in response.data]
+
+
+def _pcm_wav(audio: bytes, sample_rate: int = 16000) -> bytes:
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(audio)
+    return output.getvalue()
+
+
+class OpenAISTT:
+    """OpenAI transcription provider. Partial hypotheses are finalized by the API at utterance end."""
+
+    def __init__(self, api_key: str, model: str) -> None:
+        self.client = AsyncOpenAI(api_key=api_key)
+        self.model = model
+
+    async def partial(self, audio: bytes) -> str | None:
+        del audio
+        return None
+
+    async def transcribe(self, audio: bytes, scripted_text: str | None = None) -> str:
+        del scripted_text
+        payload = io.BytesIO(_pcm_wav(audio))
+        payload.name = "utterance.wav"
+        response = await self.client.audio.transcriptions.create(model=self.model, file=payload)
+        return response.text
+
+
+class OpenAITTS:
+    """OpenAI speech provider yielding PCM chunks suitable for immediate browser playback."""
+
+    def __init__(self, api_key: str, model: str, voice: str) -> None:
+        self.client = AsyncOpenAI(api_key=api_key)
+        self.model = model
+        self.voice = voice
+
+    async def synthesize(self, text: str) -> AsyncIterator[bytes]:
+        response = await self.client.audio.speech.create(
+            model=self.model,
+            voice=self.voice,  # type: ignore[arg-type]
+            input=text,
+            response_format="pcm",
+        )
+        raw = response.content
+        for offset in range(0, len(raw), 6400):
+            yield raw[offset : offset + 6400]

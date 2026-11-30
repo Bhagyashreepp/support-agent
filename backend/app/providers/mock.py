@@ -78,9 +78,16 @@ class MockSTT:
     def __init__(self, failure_mode: str = "") -> None:
         self.injector = MockFailureInjector(failure_mode)
 
-    async def transcribe(self, audio: bytes) -> str:
+    async def partial(self, audio: bytes) -> str | None:
         self.injector.check("stt")
-        return "I need help with a service credit for an outage"
+        words = "I need help with a service credit for an outage".split()
+        count = min(len(words), max(1, len(audio) // 3200))
+        return " ".join(words[:count])
+
+    async def transcribe(self, audio: bytes, scripted_text: str | None = None) -> str:
+        self.injector.check("stt")
+        await asyncio.sleep(0)
+        return scripted_text or "I need help with a service credit for an outage"
 
 
 class MockTTS:
@@ -90,7 +97,7 @@ class MockTTS:
     async def synthesize(self, text: str) -> AsyncIterator[bytes]:
         self.injector.check("tts")
         sample_rate = 16000
-        for offset in range(0, min(len(text) * 800, sample_rate * 4), 1600):
-            samples = [int(1500 * math.sin(2 * math.pi * 220 * (offset + i) / sample_rate)) for i in range(1600)]
+        for offset in range(0, min(max(3200, len(text) * 160), sample_rate * 2), 3200):
+            samples = [int(1500 * math.sin(2 * math.pi * 220 * (offset + i) / sample_rate)) for i in range(3200)]
             yield struct.pack(f"<{len(samples)}h", *samples)
-            await asyncio.sleep(0)
+            await asyncio.sleep(0.01)

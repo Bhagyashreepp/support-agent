@@ -11,3 +11,14 @@ All accounts and actions in this script are fake. Start with `make dev` and open
 7. Optionally run `cd backend && python -m app.agent.demo "Refund my last invoice. email: priya.pro@example.test PIN: 333333"`; only this CLI demo auto-confirms. The API/browser path always pauses.
 
 Do not present demo PINs as production authentication. Production requires a real identity provider, encrypted durable storage, and audited authorization.
+# Phase 5 voice segment (2 minutes)
+
+1. Start in the chat page and click **Voice** in the upper-right corner. Click **Allow** on the microphone prompt.
+2. Say exactly: **“What is the refund policy?”** Point out the mic waveform, grey live partial transcript, final
+   voice-tagged message, shared agent steps/citations, and agent-output waveform.
+3. While the agent is audibly speaking, say exactly: **“Tell me about service credits instead.”** Point out that audio
+   stops immediately, the state briefly reads **interrupted**, and the new question is processed without overlap.
+4. Click **End voice**, then type exactly: **“What did I just ask you about?”** Explain that chat and voice share the
+   same session messages, verified identity, facts, summary, and event ordering.
+5. To demo without a mic, click **Voice**, then **Simulate**. To demo the fallback, check **Browser speech**, speak a
+   sentence, and show browser recognition and synthesis. Browser support varies; Chrome is the recommended demo browser.

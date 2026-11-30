@@ -14,7 +14,7 @@ describe("event contract", () => {
     const ajv = new Ajv2020({ strict: true });
     addFormats(ajv);
     const validate = ajv.compile(schema);
-    expect(Object.keys(fixtures)).toHaveLength(24);
+    expect(Object.keys(fixtures)).toHaveLength(26);
     for (const [type, event] of Object.entries(fixtures)) {
       expect(event.schema_version).toBe("1.0");
       expect(event.type).toBe(type);

@@ -33,6 +33,20 @@ export function reduceSupportEvent(state: ChatEventState, event: SupportEvent): 
     else
       next.messages[index] = { ...next.messages[index], content: next.messages[index].content + event.payload.delta };
   }
+  if (event.type === "voice_transcript_final") {
+    const index = next.messages.findIndex((message) => message.id === event.payload.message_id);
+    if (index < 0)
+      next.messages.push({
+        id: event.payload.message_id,
+        role: "user",
+        channel: "voice",
+        content: event.payload.text,
+      });
+  }
+  if (event.type === "voice_response_interrupted" && event.payload.truncated_content !== undefined) {
+    const index = next.messages.findIndex((message) => message.id === event.payload.message_id);
+    if (index >= 0) next.messages[index] = { ...next.messages[index], content: `${event.payload.truncated_content} …` };
+  }
   if (event.type === "citation") {
     const index = next.messages.findIndex((message) => message.id === event.payload.message_id);
     const citation = {

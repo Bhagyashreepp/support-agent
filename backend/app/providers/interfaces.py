@@ -26,7 +26,8 @@ class EmbeddingProvider(Protocol):
 
 
 class STTProvider(Protocol):
-    async def transcribe(self, audio: bytes) -> str: ...
+    async def partial(self, audio: bytes) -> str | None: ...
+    async def transcribe(self, audio: bytes, scripted_text: str | None = None) -> str: ...
 
 
 class TTSProvider(Protocol):

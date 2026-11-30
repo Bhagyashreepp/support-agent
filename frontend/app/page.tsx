@@ -5,8 +5,10 @@ import { VoiceControl } from "@/components/voice/voice-control";
 import { useSupportSession } from "@/hooks/use-support-session";
 import { HealthIndicator } from "@/components/health-indicator";
 import { DemoAccounts } from "@/components/demo-accounts";
+import { useVoiceSession } from "@/hooks/use-voice-session";
 export default function Home() {
   const support = useSupportSession();
+  const voice = useVoiceSession(support.credentials, support.messages, support.consumeEvent);
   return (
     <main>
       <header>
@@ -23,7 +25,14 @@ export default function Home() {
           )}
           <DemoAccounts />
           <HealthIndicator />
-          <VoiceControl />
+          <VoiceControl
+            {...voice}
+            onStart={() => void voice.start()}
+            onStop={voice.stop}
+            onSimulate={voice.simulate}
+            onMute={voice.setMuted}
+            onFallback={voice.setFallback}
+          />
         </div>
       </header>
       <div className="shell">

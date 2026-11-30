@@ -70,6 +70,40 @@ Typed tools are `verify_identity`, `get_subscription_tier`, `get_contract_status
 
 API routes are `POST /api/v1/sessions`, `POST /api/v1/sessions/{id}/messages`, `GET /api/v1/sessions/{id}/events`, `POST /api/v1/sessions/{id}/interactions/{interaction_id}/confirmation`, and the corresponding `/cancel` route. `GET /api/v1/demo-accounts` exposes the eight fake accounts below. Session tokens are expiry-bound HMAC signatures. SSE supports `Last-Event-ID`, and the same async event generator supplies SSE replay/live delivery and voice WebSocket event delivery.
 
+### Phase 5 voice
+
+Click **Voice**, allow microphone access, and speak: **“What is the refund policy?”** The browser captures mono 16 kHz
+PCM in an AudioWorklet, uses client-side VAD to mark speech boundaries, and streams it over
+`WS /api/v1/sessions/{id}/voice`. Live partial/final transcripts, agent steps, citations, escalations, and confirmation
+cards use the same sequenced event stream and session memory as chat. Mic and agent waveforms are shown in the voice
+panel. Say **“Tell me about service credits instead”** while the agent is speaking to demo barge-in; playback flushes,
+the server cancels the old generation, and the displayed persisted response truncates to what played.
+
+Use **Simulate** for the same flow without a microphone; deterministic mock STT supplies “I need help with a service
+credit for an outage.” Toggle **Browser speech** to select `SpeechRecognition` + `speechSynthesis`. This is also the
+automatic fallback after server STT/TTS failure; text chat remains available if neither speech API is supported. Mic
+permission denial, missing media APIs, non-HTTPS origins, and WebSocket disconnects show explicit recovery messages.
+Mock mode needs no provider keys. For real speech set `MOCK_LLM=false`, `OPENAI_API_KEY`, and optionally the
+`OPENAI_STT_MODEL`, `OPENAI_TTS_MODEL`, and `OPENAI_TTS_VOICE` values. See [the voice protocol](docs/voice-protocol.md).
+
+```mermaid
+sequenceDiagram
+  participant B as Browser VAD/AudioWorklet
+  participant W as Voice WebSocket
+  participant A as Shared state machine
+  participant T as Sentence TTS
+  B->>W: speech_start + PCM + speech_end
+  W-->>B: partial/final transcript
+  W->>A: same session_id and facts
+  A-->>B: steps/cards/citations/tokens
+  A->>T: sentence chunks
+  T-->>B: PCM audio chunks
+  B->>W: speech_start (barge-in)
+  W-xA: cancel task + generation fence
+  W-xT: cancel audio
+  W-->>B: interrupted(played_through_ms)
+```
+
 The Phase 4 browser client stores the signed session token locally, puts the non-secret session ID in the URL, and rebuilds messages, live steps, citations, escalations, verified identity, and confirmation resolution from replayed server events. It ignores unsupported schema versions, deduplicates sequence/event IDs, reconnects with an exponential backoff cursor, and displays safe error states for network loss, rate limiting, timeouts, and expired sessions. Markdown is rendered as inert text with line/paragraph formatting; raw HTML is never interpreted.
 
 ### Phase 4 click-through

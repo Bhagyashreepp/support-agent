@@ -58,6 +58,9 @@ export function useSupportSession() {
   const sourceRef = useRef<EventSource | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const consumeEvent = useCallback((event: SupportEvent) => {
+    setState((current) => reduceSupportEvent(current, event));
+  }, []);
 
   const beginSession = useCallback(async (fresh = false) => {
     setConnection("connecting");
@@ -107,7 +110,7 @@ export function useSupportSession() {
       const consume = (raw: MessageEvent<string>) => {
         const event = parseSupportEvent(raw.data);
         if (!event) return;
-        setState((current) => reduceSupportEvent(current, event));
+        consumeEvent(event);
         if (
           event.type === "tool_result" &&
           event.payload.tool_name === "verify_identity" &&
@@ -135,7 +138,7 @@ export function useSupportSession() {
       sourceRef.current?.close();
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [credentials]);
+  }, [consumeEvent, credentials]);
 
   const submit = useCallback(
     async (content: string) => {
@@ -193,5 +196,6 @@ export function useSupportSession() {
     stop,
     retry,
     regenerate: () => submit(lastPrompt),
+    consumeEvent,
   };
 }

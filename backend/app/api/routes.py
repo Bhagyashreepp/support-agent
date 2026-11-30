@@ -1,19 +1,18 @@
-import json
 import secrets
 import time
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.agent.state_machine import AgentRunner
 from app.core.config import Settings, get_settings
 from app.data.customers import public_demo_accounts
-from app.providers.mock import MockSTT, MockTTS
 from app.rag.ingest import ingest
 from app.rag.service import RAGService
 from app.services.store import store
+from app.services.voice import VoiceConnection, providers
 
 router = APIRouter(prefix="/api/v1")
 
@@ -187,69 +186,17 @@ async def ingest_policies(
 
 
 @router.websocket("/sessions/{session_id}/voice")
-async def voice(websocket: WebSocket, session_id: UUID, token: str = Query(), settings: Settings = Depends(get_settings)) -> None:
+async def voice(
+    websocket: WebSocket,
+    session_id: UUID,
+    token: str = Query(),
+    after: int = Query(0, ge=0),
+    settings: Settings = Depends(get_settings),
+) -> None:
     try:
         store.authorize(session_id, token)
     except PermissionError:
         await websocket.close(code=4401)
         return
-    await websocket.accept()
-    interaction_id = uuid4()
-    voice_id = uuid4()
-    await websocket.send_json(
-        {
-            "type": "voice_session_started",
-            "payload": {"voice_session_id": str(voice_id), "format": "pcm_s16le", "sample_rate": 16000},
-        }
-    )
-    audio = bytearray()
-    try:
-        while True:
-            packet = await websocket.receive()
-            if packet.get("bytes"):
-                audio.extend(packet["bytes"])
-                continue
-            data = json.loads(packet.get("text", "{}"))
-            if data.get("type") == "interrupt":
-                store.cancelled.add(interaction_id)
-                await websocket.send_json(
-                    {
-                        "type": "voice_response_interrupted",
-                        "payload": {
-                            "message_id": data.get("message_id", "active"),
-                            "reason": "user_speech",
-                            "played_through_ms": 0,
-                        },
-                    }
-                )
-            if data.get("type") == "stop_utterance":
-                transcript = await MockSTT().transcribe(bytes(audio))
-                interaction_id = uuid4()
-                event_cursor = len(store.events[session_id])
-                await websocket.send_json(
-                    {
-                        "type": "voice_transcript_final",
-                        "payload": {
-                            "utterance_id": data.get("utterance_id", str(uuid4())),
-                            "message_id": str(uuid4()),
-                            "text": transcript,
-                        },
-                    }
-                )
-                await AgentRunner(store, settings).run(session_id, interaction_id, transcript, "voice")
-                async for event in store.stream_events(session_id, event_cursor, live=False):
-                    if event is not None:
-                        await websocket.send_json(event.model_dump(mode="json"))
-                response = store.sessions[session_id].messages[-1]["content"]
-                await websocket.send_json(
-                    {
-                        "type": "voice_response_started",
-                        "payload": {"message_id": str(uuid4()), "format": "pcm_s16le", "sample_rate": 16000},
-                    }
-                )
-                async for chunk in MockTTS().synthesize(response):
-                    await websocket.send_bytes(chunk)
-                await websocket.send_json({"type": "voice_response_completed", "payload": {"duration_ms": 1000}})
-                audio.clear()
-    except WebSocketDisconnect:
-        store.cancelled.add(interaction_id)
+    stt, tts = providers(settings)
+    await VoiceConnection(websocket, session_id, settings, store, stt, tts).run(after)

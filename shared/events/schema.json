@@ -11,7 +11,7 @@
     "session_id": {"type": "string", "format": "uuid"},
     "interaction_id": {"type": "string", "format": "uuid"},
     "sequence": {"type": "integer", "minimum": 1},
-    "type": {"enum": ["session_started", "message_created", "step", "token", "tool_start", "tool_progress", "tool_result", "tool_error", "confirmation_required", "confirmation_resolved", "citation", "escalation", "trace", "error", "done", "voice_session_started", "voice_input_started", "voice_input_stopped", "voice_transcript_partial", "voice_transcript_final", "voice_response_started", "voice_response_interrupted", "voice_response_completed", "voice_error"]},
+    "type": {"enum": ["session_started", "message_created", "step", "token", "tool_start", "tool_progress", "tool_result", "tool_error", "confirmation_required", "confirmation_resolved", "citation", "escalation", "trace", "error", "done", "voice_session_started", "voice_input_started", "voice_input_stopped", "voice_transcript_partial", "voice_transcript_final", "voice_response_started", "voice_audio_chunk", "voice_response_interrupted", "voice_response_completed", "voice_error", "voice_heartbeat"]},
     "timestamp": {"type": "string", "format": "date-time"},
     "channel": {"enum": ["chat", "voice", "system"]},
     "payload": {
