@@ -49,7 +49,7 @@ export default function Home() {
           onRegenerate={() => void support.regenerate()}
           onRetry={() => void support.retry()}
         />
-        <ObservabilityDrawer events={support.events} />
+        <ObservabilityDrawer events={support.events} credentials={support.credentials} />
       </div>
       <footer>
         <span>ACME CLOUD · DEMO ENVIRONMENT · {support.connection}</span>

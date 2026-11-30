@@ -462,6 +462,79 @@ header {
   overflow: auto;
   padding: 74px 25px 24px;
 }
+.turn-select {
+  display: grid;
+  gap: 6px;
+  margin: 18px 0;
+  color: #a7bbb3;
+  font-size: 11px;
+}
+.turn-select select {
+  width: 100%;
+  padding: 9px;
+  border-radius: 8px;
+  background: #ffffff0d;
+  color: white;
+  border: 1px solid #ffffff33;
+}
+.obs-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  margin-bottom: 18px;
+}
+.obs-tabs button {
+  white-space: nowrap;
+  padding: 7px 8px;
+  border: 1px solid #ffffff24;
+  border-radius: 7px;
+  background: transparent;
+  color: #a7bbb3;
+  font-size: 10px;
+}
+.obs-tabs button[aria-selected="true"] {
+  color: var(--navy);
+  background: var(--lime);
+}
+.trace-sections {
+  display: grid;
+  gap: 14px;
+}
+.trace-sections section {
+  border: 1px solid #ffffff1f;
+  border-radius: 10px;
+  padding: 12px;
+}
+.trace-sections h3 {
+  color: var(--lime);
+  font-size: 12px;
+  margin: 0 0 9px;
+}
+.trace-sections pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #dce8e3;
+  font:
+    10px/1.45 ui-monospace,
+    monospace;
+}
+.latency-bars {
+  display: grid;
+  gap: 13px;
+}
+.latency-bars div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px;
+  font-size: 10px;
+}
+.latency-bars i {
+  grid-column: 1 / -1;
+  height: 7px;
+  min-width: 2px;
+  background: var(--lime);
+  border-radius: 5px;
+}
 .obs-heading h2 {
   font: 28px Georgia;
   margin: 10px 0 8px;

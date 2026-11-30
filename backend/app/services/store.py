@@ -11,6 +11,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from app.events.models import Channel, EventType, SupportEvent
+from app.guardrails.redaction import redact_pii
+from app.observability.models import InteractionTrace
 
 
 @dataclass
@@ -48,6 +50,7 @@ class MemoryStore:
         self.cancelled: set[UUID] = set()
         self.actions: dict[str, dict[str, Any]] = {}
         self.pending: dict[UUID, PendingConfirmation] = {}
+        self.traces: dict[UUID, dict[UUID, InteractionTrace]] = defaultdict(dict)
         self._lock = asyncio.Lock()
         self._session_secret = "local-development-secret-at-least-32-characters"
 
@@ -90,6 +93,17 @@ class MemoryStore:
         for queue in tuple(self.queues[session_id]):
             await queue.put(event)
         return event
+
+    def put_trace(self, session_id: UUID, trace: InteractionTrace) -> None:
+        # Redact at the persistence boundary so no caller can accidentally store raw sensitive data.
+        self.traces[session_id][trace.interaction_id] = InteractionTrace.model_validate(redact_pii(trace.model_dump()))
+
+    def get_trace(self, session_id: UUID, interaction_id: UUID) -> InteractionTrace | None:
+        return self.traces.get(session_id, {}).get(interaction_id)
+
+    def trace_page(self, session_id: UUID, offset: int, limit: int) -> tuple[list[InteractionTrace], int]:
+        values = sorted(self.traces.get(session_id, {}).values(), key=lambda item: item.created_at, reverse=True)
+        return values[offset : offset + limit], len(values)
 
     async def stream_events(self, session_id: UUID, after: int = 0, live: bool = True) -> AsyncIterator[SupportEvent | None]:
         queue: asyncio.Queue[SupportEvent] = asyncio.Queue()

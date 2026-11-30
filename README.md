@@ -68,7 +68,7 @@ flowchart LR
 
 Typed tools are `verify_identity`, `get_subscription_tier`, `get_contract_status`, `fetch_tier_docs`, and `execute_action`. `execute_action` supports refunds, cancellations, upgrades, tickets, and service credits. Identity, tier/contract permission rules, confirmation, and idempotency are enforced in code. Confirmed identity survives turns in `session_facts`; older messages are summarized without removing those facts.
 
-API routes are `POST /api/v1/sessions`, `POST /api/v1/sessions/{id}/messages`, `GET /api/v1/sessions/{id}/events`, `POST /api/v1/sessions/{id}/interactions/{interaction_id}/confirmation`, and the corresponding `/cancel` route. `GET /api/v1/demo-accounts` exposes the eight fake accounts below. Session tokens are expiry-bound HMAC signatures. SSE supports `Last-Event-ID`, and the same async event generator supplies SSE replay/live delivery and voice WebSocket event delivery.
+API routes are `POST /api/v1/sessions`, `POST /api/v1/sessions/{id}/messages`, `GET /api/v1/sessions/{id}/events`, `GET /api/v1/sessions/{id}/traces` (paginated), `GET /api/v1/sessions/{id}/traces/{interaction_id}`, `POST /api/v1/sessions/{id}/interactions/{interaction_id}/confirmation`, and the corresponding `/cancel` route. Trace endpoints require the same bearer session token. `GET /api/v1/demo-accounts` exposes the eight fake accounts below. Session tokens are expiry-bound HMAC signatures. SSE supports `Last-Event-ID`, and the same async event generator supplies SSE replay/live delivery and voice WebSocket event delivery.
 
 ### Phase 5 voice
 
@@ -142,6 +142,12 @@ All business tools are intentionally mock systems. No real account or financial 
 ## Voice
 
 The browser captures microphone chunks and sends them over WS. Provider-neutral STT produces the turn; TTS returns PCM chunks and synchronized control events. Interruption cancels the active generation/playback generation. Automated mock STT/TTS is deterministic. Raw audio is not persisted. Browser codec behavior varies; text chat remains available as a fallback.
+
+## Observability drawer
+
+Each chat and voice interaction records a persistence-ready, PII-redacted trace containing the safe system prompt, messages sent, retrieved chunks and scores, tool inputs/results and timings, guardrail decisions, final answer, latency metrics, and per-call token/cost estimates. Redaction occurs before the trace enters the runtime store; hidden chain-of-thought, raw credentials, PINs, session tokens, and full customer identifiers are never trace fields. Pricing comes from `deploy/prices.json`, and the UI labels it as an estimate with the table version and date. Session totals are calculated from stored per-call values.
+
+To inspect the refund demo, click **Refund my last invoice**, open **Demo accounts**, choose `priya.pro@example.test`, click **Verify and continue**, then click **Confirm** on the refund card. Click **Observe** at the right edge (or press Ctrl/Command+Shift+O). Use **Turn** to select the confirmed interaction; **Trace** shows prompt, scored chunks, tools, guardrails, and answer; **Latency** shows request/tool timings; **Tokens & Cost** shows per-call, turn, and reconciled session totals; **Voice** shows STT, first-audio, TTS, and interruption metrics. Press Escape or click **Close observability** to dismiss the mobile-friendly drawer.
 
 ## Resilience and failure injection
 

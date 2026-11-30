@@ -90,6 +90,7 @@ async def delete_session(session_id: UUID, authorization: str | None = Header(No
     store.authorize(session_id, bearer(authorization))
     store.sessions.pop(session_id, None)
     store.events.pop(session_id, None)
+    store.traces.pop(session_id, None)
 
 
 @router.post("/sessions/{session_id}/messages", status_code=202)
@@ -157,9 +158,43 @@ async def confirmation(
 
 
 @router.get("/sessions/{session_id}/traces")
-async def traces(session_id: UUID, authorization: str | None = Header(None)) -> dict[str, object]:
+async def traces(
+    session_id: UUID,
+    authorization: str | None = Header(None),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+) -> dict[str, object]:
     store.authorize(session_id, bearer(authorization))
-    return {"items": [event.model_dump() for event in store.events[session_id] if event.type == "trace"]}
+    items, total = store.trace_page(session_id, offset, limit)
+    summaries = [
+        {
+            "interaction_id": item.interaction_id,
+            "channel": item.channel,
+            "created_at": item.created_at,
+            "updated_at": item.updated_at,
+            "status": item.status,
+            "final_answer": item.final_answer[:160],
+            "metrics": item.metrics,
+            "totals": item.totals(),
+            "price_table": item.price_table,
+        }
+        for item in items
+    ]
+    totals = {
+        "input_tokens": sum(int(item.totals()["input_tokens"]) for item in store.traces[session_id].values()),
+        "output_tokens": sum(int(item.totals()["output_tokens"]) for item in store.traces[session_id].values()),
+        "estimated_cost_usd": sum(item.totals()["estimated_cost_usd"] for item in store.traces[session_id].values()),
+    }
+    return {"items": summaries, "total": total, "offset": offset, "limit": limit, "session_totals": totals}
+
+
+@router.get("/sessions/{session_id}/traces/{interaction_id}")
+async def trace_detail(session_id: UUID, interaction_id: UUID, authorization: str | None = Header(None)) -> dict[str, object]:
+    store.authorize(session_id, bearer(authorization))
+    item = store.get_trace(session_id, interaction_id)
+    if item is None:
+        raise HTTPException(404, "Interaction trace not found")
+    return {**item.model_dump(), "totals": item.totals()}
 
 
 @router.get("/policies")

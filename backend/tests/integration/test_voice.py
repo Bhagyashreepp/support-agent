@@ -175,7 +175,8 @@ def test_barge_in_during_thinking_or_tool_has_no_duplicate_action(cancel_at: str
             _authenticate(websocket, session)
             websocket.send_json({"type": "speech_start", "utterance_id": str(uuid4())})
             _json(websocket)
-            websocket.send_json({"type": "speech_end", "scripted_transcript": "What is the refund policy?"})
+            transcript = "What support policies apply?" if cancel_at == "tool_start" else "What is the refund policy?"
+            websocket.send_json({"type": "speech_end", "scripted_transcript": transcript})
             for _ in range(40):
                 raw = websocket.receive()
                 if raw.get("text") and json.loads(raw["text"])["type"] == cancel_at:
@@ -319,7 +320,8 @@ def test_truncation_uses_played_time_when_tts_is_partially_generated(monkeypatch
             assert "voice_response_completed" not in kinds
             assert binary == 0
         assistant = next(
-            message for message in reversed(store.sessions[UUID(session["session_id"])].messages)
+            message
+            for message in reversed(store.sessions[UUID(session["session_id"])].messages)
             if message.get("role") == "assistant"
         )
         assert assistant["content"] == interrupted["payload"]["truncated_content"]

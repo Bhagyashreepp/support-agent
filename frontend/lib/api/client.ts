@@ -18,6 +18,31 @@ export interface SessionSnapshot {
   facts: { verified_identity?: boolean; customer_id?: string; tier?: string };
   expires_at: string;
 }
+export interface TraceSummary {
+  interaction_id: string;
+  channel: string;
+  created_at: string;
+  status: string;
+  final_answer: string;
+  metrics: Record<string, unknown>;
+  totals: { input_tokens: number; output_tokens: number; estimated_cost_usd: number };
+  price_table: { label: string; version: string; date: string };
+}
+export interface TraceDetail extends TraceSummary {
+  system_prompt: string;
+  messages: Array<{ role: string; content: string }>;
+  retrieved_chunks: Array<Record<string, unknown>>;
+  tool_calls: Array<Record<string, unknown>>;
+  guardrails: Record<string, unknown>;
+  llm_calls: Array<{ model: string; input_tokens: number; output_tokens: number; estimated_cost_usd: number }>;
+}
+export interface TracePage {
+  items: TraceSummary[];
+  total: number;
+  offset: number;
+  limit: number;
+  session_totals: { input_tokens: number; output_tokens: number; estimated_cost_usd: number };
+}
 async function checked(response: Response): Promise<Response> {
   if (response.ok) return response;
   const retryAfter = Number(response.headers.get("Retry-After") ?? 0) || undefined;
@@ -70,4 +95,17 @@ export async function cancelInteraction(credentials: SessionCredentials, interac
       headers: { Authorization: `Bearer ${credentials.session_token}` },
     }),
   );
+}
+export async function getTraces(credentials: SessionCredentials, offset = 0, limit = 50): Promise<TracePage> {
+  const response = await fetch(
+    `${API}/api/v1/sessions/${credentials.session_id}/traces?offset=${offset}&limit=${limit}`,
+    { headers: { Authorization: `Bearer ${credentials.session_token}` } },
+  );
+  return (await checked(response)).json() as Promise<TracePage>;
+}
+export async function getTrace(credentials: SessionCredentials, interactionId: string): Promise<TraceDetail> {
+  const response = await fetch(`${API}/api/v1/sessions/${credentials.session_id}/traces/${interactionId}`, {
+    headers: { Authorization: `Bearer ${credentials.session_token}` },
+  });
+  return (await checked(response)).json() as Promise<TraceDetail>;
 }

@@ -26,6 +26,14 @@ test("mock refund flow blocks unverified access, verifies, confirms, and restore
   await expect(page.getByText(/Refund Policy · Refund Policy > Eligibility/)).toBeVisible();
   await expect(page.getByText(/Resolved · confirmed/)).toBeVisible();
 
+  await page.getByRole("button", { name: "Observe" }).click();
+  await expect(page.getByRole("heading", { name: "Retrieved chunks with scores" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Tools and results" })).toBeVisible();
+  await expect(page.getByText(/fetch_tier_docs · \d+ ms/)).toBeVisible();
+  await page.getByRole("tab", { name: "Tokens & Cost" }).click();
+  await expect(page.getByRole("heading", { name: "Session totals" })).toBeVisible();
+  await expect(page.getByText(/estimate · table 2026-11-01/)).toBeVisible();
+
   await page.reload();
   await expect(
     page.locator(".message.assistant").getByText(/Refund allowed: Pro, active contract, within 30-day window/),

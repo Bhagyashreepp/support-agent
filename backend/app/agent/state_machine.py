@@ -10,6 +10,8 @@ from app.agent.permissions import authorize_action
 from app.agent.planner import AgentPlan, ScriptedPlanner
 from app.core.config import Settings
 from app.guardrails import assess_prompt_injection, detect_out_of_scope, detect_out_of_scope_semantic, redact_pii
+from app.observability.models import InteractionTrace
+from app.observability.service import SYSTEM_PROMPT, PriceTable, safe
 from app.rag.service import RAGService
 from app.services.store import MemoryStore, PendingConfirmation
 from app.tools.mock_tools import MockTools, ToolFailure
@@ -57,6 +59,8 @@ class AgentRunner:
         self.planner = ScriptedPlanner()
         self._steps = 0
         self._visits: dict[str, int] = {}
+        self.price_table = PriceTable(self.settings.price_table_path)
+        self._interaction_started: dict[UUID, float] = {}
 
     async def _step(
         self, session_id: UUID, interaction_id: UUID, state: AgentState, status: str, label: str, channel: str
@@ -69,6 +73,12 @@ class AgentRunner:
             raise AgentLimitError("LOOP_DETECTED")
         if interaction_id in self.store.cancelled:
             raise AgentCancelled
+        trace = self.store.get_trace(session_id, interaction_id)
+        if trace and state == AgentState.RECEIVE:
+            trace.metrics["time_to_first_status_ms"] = max(
+                0, round((time.perf_counter() - self._interaction_started.get(interaction_id, time.perf_counter())) * 1000)
+            )
+            self.store.put_trace(session_id, trace)
         await self.store.emit(
             session_id,
             interaction_id,
@@ -99,6 +109,7 @@ class AgentRunner:
                 "input_summary": safe_input,
             },
         )
+        await asyncio.sleep(0)
         await self.store.emit(
             session_id,
             interaction_id,
@@ -134,6 +145,7 @@ class AgentRunner:
         safe_result = {key: value for key, value in result.items() if key not in {"verification_token", "documents"}}
         if "documents" in result:
             safe_result["document_count"] = len(result["documents"])
+        duration_ms = round((time.perf_counter() - started) * 1000)
         await self.store.emit(
             session_id,
             interaction_id,
@@ -143,9 +155,27 @@ class AgentRunner:
                 "tool_call_id": str(call_id),
                 "tool_name": name,
                 "result_summary": safe_result,
-                "duration_ms": round((time.perf_counter() - started) * 1000),
+                "duration_ms": duration_ms,
             },
         )
+        trace = self.store.get_trace(session_id, interaction_id)
+        if trace:
+            trace.tool_calls.append(
+                {
+                    "tool_call_id": str(call_id),
+                    "name": name,
+                    "input": safe(safe_input),
+                    "result": safe(safe_result),
+                    "duration_ms": duration_ms,
+                }
+            )
+            trace.metrics.setdefault("tool_latency_ms", {})[name] = duration_ms
+            if name == "verify_identity":
+                trace.metrics["verification_latency_ms"] = duration_ms
+            if name == "fetch_tier_docs":
+                trace.metrics["retrieval_latency_ms"] = duration_ms
+                trace.retrieved_chunks = safe(result.get("documents", []))
+            self.store.put_trace(session_id, trace)
         await self._step(session_id, interaction_id, AgentState.OBSERVE, "completed", f"Observed {name} result", channel)
         return result
 
@@ -169,6 +199,26 @@ class AgentRunner:
 
     async def run(self, session_id: UUID, interaction_id: UUID, question: str, channel: str = "chat") -> None:
         started = time.perf_counter()
+        self._interaction_started[interaction_id] = started
+        prompt_messages = [
+            {"role": str(message.get("role", "user")), "content": str(safe(message.get("content", "")))}
+            for message in self.store.sessions[session_id].messages
+        ]
+        trace = InteractionTrace(
+            interaction_id=interaction_id,
+            channel=channel,
+            system_prompt=SYSTEM_PROMPT,
+            messages=prompt_messages or [{"role": "user", "content": str(safe(question))}],
+            price_table=self.price_table.label(),
+            metrics={"time_to_first_status_ms": 0, "tool_latency_ms": {}},
+            guardrails={
+                "confidence": {"status": "not_evaluated"},
+                "scope": {"status": "pending"},
+                "injection": {"status": "pending"},
+                "groundedness": {"status": "not_evaluated"},
+            },
+        )
+        self.store.put_trace(session_id, trace)
         self._steps, self._visits = 0, {}
         try:
             async with asyncio.timeout(self.settings.agent_deadline_seconds):
@@ -198,7 +248,17 @@ class AgentRunner:
         scope = detect_out_of_scope(question)
         if not scope.out_of_scope and not plan.account_specific:
             scope = await detect_out_of_scope_semantic(question, self.rag, self.settings.rag_out_of_scope_threshold)
-        if scope.out_of_scope or assess_prompt_injection(question).detected:
+        injection = assess_prompt_injection(question)
+        trace = self.store.get_trace(session_id, interaction_id)
+        if trace:
+            trace.guardrails.update(
+                {
+                    "scope": {"out_of_scope": scope.out_of_scope, "reason": scope.reason},
+                    "injection": {"detected": injection.detected, "signals": list(injection.signals)},
+                }
+            )
+            self.store.put_trace(session_id, trace)
+        if scope.out_of_scope or injection.detected:
             await self._escalate(session_id, interaction_id, channel, "OUT_OF_SCOPE_OR_UNTRUSTED", question)
             return
         await self._step(session_id, interaction_id, AgentState.CLASSIFY, "completed", f"Intent: {plan.intent}", channel)
@@ -246,6 +306,21 @@ class AgentRunner:
             },
         )
         await self._step(session_id, interaction_id, AgentState.FETCH_DOCS, "completed", "Tier policy fetched", channel)
+        trace = self.store.get_trace(session_id, interaction_id)
+        if trace:
+            documents = docs.get("documents", [])
+            top_score = float(documents[0].get("score", 0)) if documents else 0.0
+            trace.guardrails.update(
+                {
+                    "confidence": {
+                        "score": top_score,
+                        "threshold": self.settings.rag_confidence_threshold,
+                        "passed": bool(documents) and top_score >= self.settings.rag_confidence_threshold,
+                    },
+                    "groundedness": {"passed": bool(documents), "method": "policy evidence and deterministic rule verification"},
+                }
+            )
+            self.store.put_trace(session_id, trace)
         if not self._docs_are_safe(docs):
             await self._escalate(
                 session_id,
@@ -461,6 +536,24 @@ class AgentRunner:
                 },
             )
         await self._step(session_id, interaction_id, AgentState.RESPOND, "running", "Streaming response", channel)
+        trace = self.store.get_trace(session_id, interaction_id)
+        if trace:
+            trace.metrics["time_to_first_token_ms"] = max(
+                0, round((time.perf_counter() - self._interaction_started.get(interaction_id, started)) * 1000)
+            )
+            documents = docs.get("documents", [])
+            top_score = float(documents[0].get("score", 0)) if documents else 0.0
+            trace.retrieved_chunks = safe(documents)
+            trace.guardrails.update(
+                {
+                    "confidence": {
+                        "score": top_score,
+                        "threshold": self.settings.rag_confidence_threshold,
+                        "passed": bool(documents) and top_score >= self.settings.rag_confidence_threshold,
+                    },
+                    "groundedness": {"passed": True, "method": "policy evidence and deterministic rule verification"},
+                }
+            )
         for index, word in enumerate(answer.split()):
             if interaction_id in self.store.cancelled:
                 raise AgentCancelled
@@ -478,6 +571,10 @@ class AgentRunner:
         self.store.sessions[session_id].messages.append(
             {"id": str(message_id), "role": "assistant", "channel": channel, "content": answer}
         )
+        if trace:
+            trace.messages.append({"role": "assistant", "content": str(safe(answer))})
+            trace.final_answer = str(safe(answer))
+            self.store.put_trace(session_id, trace)
         self.store.summarize_if_needed(session_id, self.settings.summary_threshold_messages)
         await self._step(session_id, interaction_id, AgentState.RESPOND, "completed", "Response ready", channel)
         await self._done(session_id, interaction_id, channel, status, started, len(answer.split()))
@@ -520,11 +617,42 @@ class AgentRunner:
                 },
             },
         )
+        trace = self.store.get_trace(session_id, interaction_id)
+        if trace:
+            trace.final_answer = "A specialist will review this request."
+            trace.guardrails.setdefault("groundedness", {})["passed"] = False
+            self.store.put_trace(session_id, trace)
         await self._done(session_id, interaction_id, channel, "escalated", time.perf_counter())
 
     async def _done(
         self, session_id: UUID, interaction_id: UUID, channel: str, status: str, started: float, tokens: int = 0
     ) -> None:
+        latency_ms = max(0, round((time.perf_counter() - started) * 1000))
+        trace = self.store.get_trace(session_id, interaction_id)
+        estimated_cost = 0
+        if trace:
+            input_tokens = sum(len(message.get("content", "").split()) for message in trace.messages)
+            if trace.messages and trace.messages[-1].get("content") == trace.final_answer:
+                input_tokens -= len(trace.final_answer.split())
+            if tokens or trace.final_answer:
+                call = self.price_table.call(
+                    self.settings.openai_chat_model, input_tokens, tokens or len(trace.final_answer.split())
+                )
+                if not trace.llm_calls or status != "awaiting_confirmation":
+                    trace.llm_calls.append(call)
+                estimated_cost = float(call.estimated_cost_usd)
+            trace.status = status
+            prior_latency = int(trace.metrics.get("total_latency_ms", 0))
+            trace.metrics["total_latency_ms"] = latency_ms if status == "awaiting_confirmation" else prior_latency + latency_ms
+            trace.updated_at = datetime.now(UTC)
+            self.store.put_trace(session_id, trace)
+        await self.store.emit(
+            session_id,
+            interaction_id,
+            "trace",
+            channel,
+            {"span": "interaction", "duration_ms": latency_ms, "attributes": {"status": status}},
+        )
         await self.store.emit(
             session_id,
             interaction_id,
@@ -533,8 +661,8 @@ class AgentRunner:
             {
                 "interaction_id": str(interaction_id),
                 "status": status,
-                "latency_ms": max(0, round((time.perf_counter() - started) * 1000)),
+                "latency_ms": latency_ms,
                 "usage": {"completion_tokens": tokens},
-                "estimated_cost_usd": round(tokens * 0.0000006, 6),
+                "estimated_cost_usd": estimated_cost,
             },
         )
