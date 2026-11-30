@@ -1,3 +1,4 @@
+import asyncio
 import secrets
 import time
 from uuid import UUID, uuid4
@@ -189,14 +190,17 @@ async def ingest_policies(
 async def voice(
     websocket: WebSocket,
     session_id: UUID,
-    token: str = Query(),
-    after: int = Query(0, ge=0),
     settings: Settings = Depends(get_settings),
 ) -> None:
+    await websocket.accept()
     try:
-        store.authorize(session_id, token)
-    except PermissionError:
+        packet = await asyncio.wait_for(websocket.receive_json(), settings.voice_auth_timeout_seconds)
+        if packet.get("type") != "auth" or not isinstance(packet.get("token"), str):
+            raise PermissionError
+        store.authorize(session_id, packet["token"])
+        after = max(0, int(packet.get("after", 0)))
+    except (PermissionError, TimeoutError, ValueError, TypeError):
         await websocket.close(code=4401)
         return
     stt, tts = providers(settings)
-    await VoiceConnection(websocket, session_id, settings, store, stt, tts).run(after)
+    await VoiceConnection(websocket, session_id, settings, store, stt, tts).run(after, accepted=True)

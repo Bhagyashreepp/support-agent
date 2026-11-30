@@ -2,6 +2,7 @@ import asyncio
 import json
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -52,6 +53,13 @@ class CircuitBreaker:
             self.opened_at = time.monotonic()
 
 
+@dataclass
+class SpeechSegment:
+    text: str
+    start_ms: int
+    end_ms: int
+
+
 def providers(settings: Settings) -> tuple[STTProvider, TTSProvider]:
     use_real = settings.voice_provider == "openai" or (
         settings.voice_provider == "auto" and not settings.mock_llm and bool(settings.openai_api_key)
@@ -86,6 +94,15 @@ class VoiceConnection:
     active_message_id: str | None = None
     spoken_text: str = ""
     played_through_ms: int = 0
+    utterance_started_at: float | None = None
+    response_wait_started_at: float | None = None
+    stt_latency_ms: int = 0
+    time_to_first_audio_ms: int | None = None
+    interruption_count: int = 0
+    speech_segments: list[SpeechSegment] = field(default_factory=list)
+    armed_confirmation_id: UUID | None = None
+    confirmation_prompt_id: UUID | None = None
+    rate_hits: deque[float] = field(default_factory=deque)
     stt_breaker: CircuitBreaker = field(default_factory=CircuitBreaker)
     tts_breaker: CircuitBreaker = field(default_factory=CircuitBreaker)
     _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -102,8 +119,9 @@ class VoiceConnection:
             if event.sequence > after:
                 await self.websocket.send_json(event.model_dump(mode="json"))
 
-    async def run(self, after: int = 0) -> None:
-        await self.websocket.accept()
+    async def run(self, after: int = 0, accepted: bool = False) -> None:
+        if not accepted:
+            await self.websocket.accept()
         await self.replay(after)
         await self.send_event(
             "voice_session_started",
@@ -118,7 +136,18 @@ class VoiceConnection:
         heartbeat = asyncio.create_task(self._heartbeat())
         try:
             while True:
-                packet = await self.websocket.receive()
+                try:
+                    packet = await asyncio.wait_for(
+                        self.websocket.receive(), timeout=self.settings.voice_idle_timeout_seconds
+                    )
+                except TimeoutError:
+                    await self._error("idle_timeout", "Voice connection closed after inactivity.", "text")
+                    await self.websocket.close(code=4408)
+                    return
+                if not self._allow_packet():
+                    await self._error("rate_limited", "Voice input rate limit exceeded.", "text")
+                    await self.websocket.close(code=4429)
+                    return
                 if packet.get("bytes") is not None:
                     await self._audio_frame(packet["bytes"] or b"")
                     continue
@@ -136,6 +165,15 @@ class VoiceConnection:
         finally:
             heartbeat.cancel()
 
+    def _allow_packet(self) -> bool:
+        now = time.monotonic()
+        while self.rate_hits and self.rate_hits[0] <= now - 60:
+            self.rate_hits.popleft()
+        if len(self.rate_hits) >= self.settings.voice_rate_limit_per_minute:
+            return False
+        self.rate_hits.append(now)
+        return True
+
     async def _heartbeat(self) -> None:
         while True:
             await asyncio.sleep(self.settings.voice_heartbeat_seconds)
@@ -149,7 +187,17 @@ class VoiceConnection:
             played = max(0, int(data.get("played_through_ms", 0)))
             if self.generation_task and not self.generation_task.done():
                 await self.cancel_active(played)
+            # Speech heard while the confirmation prompt is still playing is
+            # barge-in/echo, never an authorization for a destructive action.
+            self.confirmation_prompt_id = None
             self.state = VoiceState.LISTENING
+            self.utterance_started_at = time.monotonic()
+            self.response_wait_started_at = None
+            self.stt_latency_ms = 0
+            self.time_to_first_audio_ms = None
+            self.interruption_count = 0
+            self.active_message_id = None
+            self.speech_segments.clear()
             self.utterance_id = UUID(str(data.get("utterance_id", uuid4())))
             self.audio.clear()
             await self.send_event("voice_input_started", {"utterance_id": str(self.utterance_id), "state": self.state})
@@ -169,6 +217,9 @@ class VoiceConnection:
         if len(frame) > self.settings.voice_max_frame_bytes:
             await self._error("frame_too_large", "Audio frame exceeds the safe size limit.", "text")
             return
+        if self._utterance_duration_exceeded():
+            await self._reject_long_utterance()
+            return
         if len(self.audio) + len(frame) > self.settings.voice_max_utterance_bytes:
             await self._error("utterance_too_large", "Utterance exceeded the duration limit.", "text")
             self.audio.clear()
@@ -187,9 +238,23 @@ class VoiceConnection:
             except Exception:
                 self.stt_breaker.failure()
 
+    def _utterance_duration_exceeded(self) -> bool:
+        return bool(
+            self.utterance_started_at
+            and time.monotonic() - self.utterance_started_at > self.settings.voice_max_utterance_seconds
+        )
+
+    async def _reject_long_utterance(self) -> None:
+        await self._error("utterance_too_long", "Utterance exceeded the maximum duration.", "text")
+        self.audio.clear()
+        self.state = VoiceState.IDLE
+
     async def _finish_utterance(self, scripted_text: str | None) -> None:
         if self.state != VoiceState.LISTENING or self.utterance_id is None:
             await self._error("no_active_utterance", "No active utterance to finish.", "text")
+            return
+        if self._utterance_duration_exceeded():
+            await self._reject_long_utterance()
             return
         await self.send_event("voice_input_stopped", {"utterance_id": str(self.utterance_id), "state": "thinking"})
         if not self.audio and not scripted_text:
@@ -197,6 +262,7 @@ class VoiceConnection:
             await self._error("empty_utterance", "No speech audio was received.", "web_speech")
             return
         self.state = VoiceState.THINKING
+        self.response_wait_started_at = time.monotonic()
         self.generation += 1
         generation = self.generation
         audio = bytes(self.audio)
@@ -212,7 +278,9 @@ class VoiceConnection:
             await self._error("stt_unavailable", "Server speech recognition is recovering.", "web_speech")
             return
         try:
+            stt_started = time.perf_counter()
             transcript = await self.stt.transcribe(audio, scripted_text)
+            self.stt_latency_ms = round((time.perf_counter() - stt_started) * 1000)
             self.stt_breaker.success()
         except asyncio.CancelledError:
             raise
@@ -230,9 +298,30 @@ class VoiceConnection:
         )
         await self.send_event(
             "voice_transcript_final",
-            {"utterance_id": str(utterance_id), "message_id": message_id, "text": transcript},
+            {
+                "utterance_id": str(utterance_id),
+                "message_id": message_id,
+                "text": transcript,
+                "stt_latency_ms": self.stt_latency_ms,
+            },
             self.interaction_id,
         )
+        if self.armed_confirmation_id and transcript.strip().casefold() in {
+            "yes",
+            "yes confirm",
+            "confirm",
+            "confirm it",
+        }:
+            confirmation_id = self.armed_confirmation_id
+            self.armed_confirmation_id = None
+            cursor = len(self.store.events[self.session_id])
+            await AgentRunner(self.store, self.settings).resume(confirmation_id, True)
+            for event in self.store.events[self.session_id][cursor:]:
+                async with self._send_lock:
+                    await self.websocket.send_json(event.model_dump(mode="json"))
+            self.state = VoiceState.IDLE
+            return
+        self.armed_confirmation_id = None
         await self._answer(transcript, generation, self.interaction_id)
 
     async def _answer(self, transcript: str, generation: int, interaction_id: UUID) -> None:
@@ -268,6 +357,7 @@ class VoiceConnection:
                 )
                 if pending:
                     text = f"Confirmation required. Confirm simulated {pending.action.replace('_', ' ')} on screen."
+                    self.confirmation_prompt_id = pending.confirmation_id
                     await self._speak(text, str(uuid4()), generation, interaction_id)
                 else:
                     self.state = VoiceState.IDLE
@@ -286,20 +376,34 @@ class VoiceConnection:
         self.active_message_id = message_id
         self.spoken_text = ""
         self.played_through_ms = 0
+        self.speech_segments.clear()
+        tts_started = time.perf_counter()
         await self.send_event(
             "voice_response_started",
-            {"message_id": message_id, "format": "pcm_s16le", "sample_rate": 16000, "state": self.state},
+            {
+                "message_id": message_id,
+                "format": "pcm_s16le",
+                "sample_rate": 16000,
+                "state": self.state,
+                "stt_latency_ms": self.stt_latency_ms,
+            },
             interaction_id,
         )
         chunk_sequence = 0
         try:
             for sentence in sentence_chunks(text):
+                segment = SpeechSegment(sentence, self.played_through_ms, self.played_through_ms)
+                self.speech_segments.append(segment)
                 async for chunk in self.tts.synthesize(sentence):
                     if generation != self.generation:
                         return
                     chunk_sequence += 1
                     duration = round(len(chunk) / 2 / 16000 * 1000)
                     self.played_through_ms += duration
+                    segment.end_ms = self.played_through_ms
+                    if self.time_to_first_audio_ms is None:
+                        origin = self.response_wait_started_at or time.monotonic()
+                        self.time_to_first_audio_ms = round((time.monotonic() - origin) * 1000)
                     await self.send_event(
                         "voice_audio_chunk",
                         {
@@ -307,6 +411,7 @@ class VoiceConnection:
                             "chunk_sequence": chunk_sequence,
                             "duration_ms": duration,
                             "byte_length": len(chunk),
+                            "time_to_first_audio_ms": self.time_to_first_audio_ms,
                         },
                         interaction_id,
                     )
@@ -315,11 +420,23 @@ class VoiceConnection:
                 self.spoken_text = f"{self.spoken_text} {sentence}".strip()
             self.tts_breaker.success()
             self.state = VoiceState.IDLE
+            if self.confirmation_prompt_id is not None:
+                self.armed_confirmation_id = self.confirmation_prompt_id
+                self.confirmation_prompt_id = None
             await self.send_event(
                 "voice_response_completed",
-                {"message_id": message_id, "duration_ms": self.played_through_ms, "state": self.state},
+                {
+                    "message_id": message_id,
+                    "duration_ms": self.played_through_ms,
+                    "tts_latency_ms": round((time.perf_counter() - tts_started) * 1000),
+                    "stt_latency_ms": self.stt_latency_ms,
+                    "time_to_first_audio_ms": self.time_to_first_audio_ms or 0,
+                    "interruption_count": self.interruption_count,
+                    "state": self.state,
+                },
                 interaction_id,
             )
+            await self._emit_metrics(interaction_id, "completed")
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -332,6 +449,8 @@ class VoiceConnection:
         if not task or task.done():
             return
         self.generation += 1
+        self.confirmation_prompt_id = None
+        self.interruption_count += 1
         self.store.cancelled.add(self.interaction_id)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -342,9 +461,7 @@ class VoiceConnection:
             session = self.store.sessions[self.session_id]
             for message in session.messages:
                 if message.get("id") == self.active_message_id:
-                    ratio = played / self.played_through_ms if self.played_through_ms else 0
-                    words = str(message["content"]).split()
-                    truncated_content = " ".join(words[: round(len(words) * ratio)])
+                    truncated_content = self._text_played_through(played)
                     message["content"] = truncated_content
                     message["interrupted"] = True
                     break
@@ -356,9 +473,42 @@ class VoiceConnection:
                     "reason": "user_speech",
                     "played_through_ms": played,
                     "truncated_content": truncated_content,
+                    "stt_latency_ms": self.stt_latency_ms,
+                    "time_to_first_audio_ms": self.time_to_first_audio_ms,
+                    "interruption_count": self.interruption_count,
                     "state": self.state,
                 },
             )
+            await self._emit_metrics(self.interaction_id, "interrupted")
+
+    def _text_played_through(self, played_ms: int) -> str:
+        spoken: list[str] = []
+        for segment in self.speech_segments:
+            if played_ms >= segment.end_ms and segment.end_ms > segment.start_ms:
+                spoken.append(segment.text)
+                continue
+            if played_ms <= segment.start_ms or segment.end_ms <= segment.start_ms:
+                break
+            fraction = (played_ms - segment.start_ms) / (segment.end_ms - segment.start_ms)
+            words = segment.text.split()
+            spoken.extend(words[: max(0, min(len(words), round(len(words) * fraction)))])
+            break
+        return " ".join(spoken)
+
+    async def _emit_metrics(self, interaction_id: UUID, outcome: str) -> None:
+        await self.send_event(
+            "trace",
+            {
+                "span": "voice_turn",
+                "attributes": {
+                    "outcome": outcome,
+                    "stt_latency_ms": self.stt_latency_ms,
+                    "time_to_first_audio_ms": self.time_to_first_audio_ms,
+                    "interruption_count": self.interruption_count,
+                },
+            },
+            interaction_id,
+        )
 
     async def _error(self, code: str, message: str, fallback: str) -> None:
         await self.send_event("voice_error", {"code": code, "message": message, "fallback": fallback, "state": self.state})

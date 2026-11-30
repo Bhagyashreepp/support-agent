@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     voice_provider: str = "auto"
     voice_max_frame_bytes: int = Field(default=64_000, ge=320, le=1_000_000)
     voice_max_utterance_bytes: int = Field(default=3_840_000, ge=32_000, le=20_000_000)
+    voice_max_utterance_seconds: float = Field(default=120.0, ge=1, le=600)
+    voice_idle_timeout_seconds: float = Field(default=45.0, ge=2, le=600)
+    voice_auth_timeout_seconds: float = Field(default=5.0, ge=1, le=30)
+    voice_rate_limit_per_minute: int = Field(default=600, ge=10, le=10_000)
     voice_heartbeat_seconds: float = Field(default=15.0, ge=2, le=60)
     database_url: str = "postgresql+asyncpg://support:support@localhost:5432/support"
     db_pool_size: int = Field(default=5, ge=1, le=50)

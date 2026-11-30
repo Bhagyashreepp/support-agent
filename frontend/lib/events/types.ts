@@ -77,18 +77,44 @@ export type SupportEvent =
   | Envelope<"voice_input_started" | "voice_input_stopped", { utterance_id: string }>
   | Envelope<
       "voice_transcript_partial" | "voice_transcript_final",
-      { utterance_id: string; message_id: string; text: string }
+      { utterance_id: string; message_id: string; text: string; stt_latency_ms?: number }
     >
-  | Envelope<"voice_response_started", { message_id: string; format: string; sample_rate: number }>
+  | Envelope<
+      "voice_response_started",
+      { message_id: string; format: string; sample_rate: number; stt_latency_ms?: number }
+    >
   | Envelope<
       "voice_audio_chunk",
-      { message_id: string; chunk_sequence: number; duration_ms: number; byte_length: number }
+      {
+        message_id: string;
+        chunk_sequence: number;
+        duration_ms: number;
+        byte_length: number;
+        time_to_first_audio_ms?: number;
+      }
     >
   | Envelope<
       "voice_response_interrupted",
-      { message_id: string; reason: string; played_through_ms: number; truncated_content?: string }
+      {
+        message_id: string;
+        reason: string;
+        played_through_ms: number;
+        truncated_content?: string;
+        stt_latency_ms?: number;
+        time_to_first_audio_ms?: number | null;
+        interruption_count?: number;
+      }
     >
-  | Envelope<"voice_response_completed", { duration_ms: number }>
+  | Envelope<
+      "voice_response_completed",
+      {
+        duration_ms: number;
+        stt_latency_ms?: number;
+        tts_latency_ms?: number;
+        time_to_first_audio_ms?: number;
+        interruption_count?: number;
+      }
+    >
   | Envelope<"voice_error", { code: string; message: string; fallback: "web_speech" | "text" }>
   | Envelope<"voice_heartbeat", { state: string; pong?: boolean }>;
 

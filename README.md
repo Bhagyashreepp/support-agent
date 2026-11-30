@@ -79,6 +79,10 @@ cards use the same sequenced event stream and session memory as chat. Mic and ag
 panel. Say **“Tell me about service credits instead”** while the agent is speaking to demo barge-in; playback flushes,
 the server cancels the old generation, and the displayed persisted response truncates to what played.
 
+The WebSocket URL contains no credentials: its first JSON frame authenticates the session. Server limits cover auth and
+idle timeouts, frame and utterance size/duration, and per-connection input rate. A spoken destructive-action confirmation
+is accepted only after the agent finishes its confirmation prompt; barge-in and echo cannot authorize it.
+
 Use **Simulate** for the same flow without a microphone; deterministic mock STT supplies “I need help with a service
 credit for an outage.” Toggle **Browser speech** to select `SpeechRecognition` + `speechSynthesis`. This is also the
 automatic fallback after server STT/TTS failure; text chat remains available if neither speech API is supported. Mic

@@ -94,12 +94,11 @@ export function useVoiceSession(
   const connect = useCallback(() => {
     if (!credentials || !enabled) return;
     const base = API.replace(/^http/, "ws");
-    const ws = new WebSocket(
-      `${base}/api/v1/sessions/${credentials.session_id}/voice?token=${encodeURIComponent(credentials.session_token)}&after=${lastSequence.current}`,
-    );
+    const ws = new WebSocket(`${base}/api/v1/sessions/${credentials.session_id}/voice`);
     ws.binaryType = "arraybuffer";
     socket.current = ws;
     ws.onopen = () => {
+      ws.send(JSON.stringify({ type: "auth", token: credentials.session_token, after: lastSequence.current }));
       reconnectAttempt.current = 0;
       setNotice("");
     };
