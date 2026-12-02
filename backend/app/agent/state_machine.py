@@ -370,7 +370,7 @@ class AgentRunner:
         await self._step(session_id, interaction_id, AgentState.CLASSIFY, "running", "Classifying request", channel)
         plan = await self.planner.plan(question, session.facts)
         scope = detect_out_of_scope(question)
-        if not scope.out_of_scope and not plan.account_specific:
+        if not scope.out_of_scope and plan.intent == "policy_question":
             scope = await detect_out_of_scope_semantic(question, self.rag, self.settings.rag_out_of_scope_threshold)
         injection = assess_prompt_injection(question)
         trace = self.store.get_trace(session_id, interaction_id)
@@ -408,6 +408,12 @@ class AgentRunner:
         await self._step(
             session_id, interaction_id, AgentState.PLAN_TOOLS, "completed", "Structured tool plan validated", channel
         )
+        if plan.intent == "clarify":
+            await self._respond(
+                session_id, interaction_id, channel,
+                "Would you like information about the policy, or help with a specific account or action?", {}, started,
+            )
+            return
         if not plan.account_specific:
             await self._policy_response(session_id, interaction_id, question, channel, started)
             return

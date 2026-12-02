@@ -117,7 +117,7 @@ class MockTools:
                 ("upgrade", "Plan Change Policy upgrade eligibility", "plan-changes"),
                 ("credit", "Service Credit Policy outage eligibility", "service-credits"),
             ):
-                if trigger in raw_terms:
+                if trigger in raw_terms or (trigger == "cancel" and "cancellation" in raw_terms):
                     focused_topic = query
                     required_policy_id = policy_id
                     break

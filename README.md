@@ -7,6 +7,7 @@ An observable, real-time support agent for policy-grounded chat and voice. It sh
 ## What the demo proves
 
 - Replayable SSE chat and an authenticated WebSocket voice path share one session, event contract, facts, and orchestration runtime.
+- Public policy questions use citations without identity verification. Account-specific questions and action requests require verification. Unclear requests prompt for clarification. Run the 30-case agent routing evaluation with `cd backend && .venv/bin/python -m app.evals.agent_routing`.
 - A multi-step account workflow verifies identity, checks tier and contract, retrieves policy, asks for confirmation, and executes an idempotent simulated action in a fixed safe order.
 - Nineteen versioned policies are ingested with checksums and heading-aware overlap; answers include inspectable citations.
 - Prompt-injection, scope, confidence, and groundedness checks fail closed into a ticketed handoff.
