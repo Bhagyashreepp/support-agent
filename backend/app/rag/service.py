@@ -87,7 +87,8 @@ class RAGService:
         return [PolicyChunk.model_validate(item) for item in data.get("chunks", [])]
 
     async def retrieve(
-        self, question: str, tier: str | None = None, limit: int | None = None, as_of: date | None = None
+        self, question: str, tier: str | None = None, limit: int | None = None, as_of: date | None = None,
+        *, policy_id: str | None = None,
     ) -> list[RetrievalResult]:
         as_of = as_of or date.today()
         async def embed() -> list[list[float]]:
@@ -105,6 +106,8 @@ class RAGService:
         query_weight = sum(math.log((len(self.chunks) + 1) / (frequencies[term] + 1)) + 1 for term in query_terms)
         ranked: list[RetrievalResult] = []
         for chunk, chunk_terms in zip(self.chunks, chunk_term_sets, strict=True):
+            if policy_id and chunk.policy_id != policy_id:
+                continue
             if tier and chunk.tier not in {tier.lower(), "all"}:
                 continue
             if chunk.effective_date > as_of or (chunk.expires_date and chunk.expires_date < as_of):

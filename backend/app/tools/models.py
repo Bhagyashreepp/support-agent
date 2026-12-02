@@ -51,6 +51,7 @@ class ContractOutput(BaseModel):
 class FetchTierDocsInput(BaseModel):
     tier: Tier
     topic: str = Field(min_length=1, max_length=500)
+    policy_id: str | None = None
 
 
 class TierDocument(BaseModel):

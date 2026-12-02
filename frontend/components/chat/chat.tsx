@@ -19,7 +19,15 @@ function SafeMarkdown({ text }: { text: string }) {
           {paragraph.split("\n").map((line, lineIndex) => (
             <Fragment key={lineIndex}>
               {lineIndex > 0 && <br />}
-              {line}
+              {line
+                .split(/(\*\*[^*]+\*\*)/)
+                .map((part, partIndex) =>
+                  part.startsWith("**") && part.endsWith("**") ? (
+                    <strong key={partIndex}>{part.slice(2, -2)}</strong>
+                  ) : (
+                    part
+                  ),
+                )}
             </Fragment>
           ))}
         </p>
@@ -148,7 +156,7 @@ export function Chat({
                 <summary>
                   {citation.title} · {citation.section}
                 </summary>
-                <p>{citation.excerpt}</p>
+                <SafeMarkdown text={citation.excerpt} />
                 <small>{citation.source}</small>
               </details>
             ))}

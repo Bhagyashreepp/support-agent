@@ -41,3 +41,11 @@ test("public questions work after an identity request and New chat resets the se
   await expect(page.getByRole("heading", { name: "How can we help?" })).toBeVisible();
   expect(new URL(page.url()).searchParams.get("session")).not.toBe(oldSession);
 });
+test("Pro SLA gives one grounded citation and an answer with no raw markdown headings", async ({ page }) => {
+  await page.goto("/");
+  await ask(page, "What is the Pro SLA?");
+  const response = page.locator(".message.assistant");
+  await expect(response.locator(".citation")).toHaveCount(1);
+  await expect(response.locator(".citation summary")).toContainText(/Pro.*SLA|SLA.*Pro/i);
+  await expect(response.locator(":scope > p").first()).not.toContainText(/##|I found the applicable/);
+});

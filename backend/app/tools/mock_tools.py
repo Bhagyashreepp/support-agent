@@ -1,5 +1,6 @@
 import asyncio
 import random
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 from uuid import uuid4
@@ -110,18 +111,20 @@ class MockTools:
         async def operation() -> FetchTierDocsOutput:
             raw_terms = terms(value.topic)
             focused_topic = value.topic
-            required_policy_id: str | None = None
+            required_policy_id = value.policy_id
             for trigger, query, policy_id in (
                 ("refund", "Refund Policy invoice eligibility", "refunds"),
                 ("cancel", "Cancellation Policy monthly plans commitments", "cancellation"),
                 ("upgrade", "Plan Change Policy upgrade eligibility", "plan-changes"),
+                ("dispute", "Billing Disputes invoice dispute", "billing-disputes"),
                 ("credit", "Service Credit Policy outage eligibility", "service-credits"),
             ):
-                if trigger in raw_terms or (trigger == "cancel" and "cancellation" in raw_terms):
+                matches = trigger in raw_terms or (trigger == "cancel" and "cancellation" in raw_terms)
+                if required_policy_id is None and matches:
                     focused_topic = query
                     required_policy_id = policy_id
                     break
-            results = await self.rag.retrieve(focused_topic, tier=value.tier.value)
+            results = await self.rag.retrieve(focused_topic, tier=value.tier.value, policy_id=required_policy_id)
             topic_terms = terms(focused_topic) - {
                 value.tier.value,
                 "email",
@@ -136,11 +139,10 @@ class MockTools:
             relevant = [
                 item
                 for item in results
-                if item.score >= 0.35
+                if item.score >= self.rag.settings.rag_confidence_threshold
                 and len(item.chunk.text.strip()) >= 80
                 and item.chunk.text.strip().casefold() != item.chunk.section_path.strip().casefold()
                 and bool(topic_terms & terms(f"{item.chunk.title} {item.chunk.section_path} {item.chunk.text}"))
-                and (required_policy_id is None or item.chunk.policy_id == required_policy_id)
             ]
             return FetchTierDocsOutput(
                 tier=value.tier,
@@ -150,7 +152,7 @@ class MockTools:
                         chunk_id=item.chunk.chunk_id,
                         title=item.chunk.title,
                         section=item.chunk.section_path,
-                        excerpt=item.chunk.text[:280],
+                        excerpt=self._excerpt(item.chunk.text, item.chunk.section_path),
                         score=item.score,
                     )
                     for item in relevant[:3]
@@ -158,6 +160,12 @@ class MockTools:
             )
 
         return await self._run("fetch_tier_docs", operation)
+
+    @staticmethod
+    def _excerpt(text: str, section_path: str) -> str:
+        for heading in section_path.split(" > "):
+            text = re.sub(rf"^#{{1,6}}\s+{re.escape(heading)}(?:\s+|$)", "", text, flags=re.IGNORECASE)
+        return text.strip()[:500]
 
     async def execute_action(self, value: ExecuteActionInput, actions: dict[str, dict[str, Any]]) -> ExecuteActionOutput:
         async def operation() -> ExecuteActionOutput:

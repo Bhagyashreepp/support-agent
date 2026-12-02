@@ -1,4 +1,5 @@
 import asyncio
+import re
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -618,7 +619,12 @@ class AgentRunner:
         )
 
     async def _policy_response(self, session_id: UUID, interaction_id: UUID, question: str, channel: str, started: float) -> None:
-        docs = await self._tool(session_id, interaction_id, channel, "fetch_tier_docs", {"tier": "free", "topic": question})
+        sla_tier = re.search(r"\b(free|pro|enterprise)(?: tier| support| tier support)? sla\b", question, re.I)
+        arguments = {"tier": "free", "topic": question}
+        if sla_tier:
+            tier = sla_tier.group(1).lower()
+            arguments = {"tier": tier, "topic": f"{question} response targets", "policy_id": f"sla-{tier}"}
+        docs = await self._tool(session_id, interaction_id, channel, "fetch_tier_docs", arguments)
         if not self._docs_are_safe(docs):
             await self._escalate(
                 session_id,
@@ -629,7 +635,15 @@ class AgentRunner:
                 docs.get("documents", []),
             )
             return
-        await self._respond(session_id, interaction_id, channel, "I found the applicable public support policy.", docs, started)
+        answer = "I found the applicable public support policy."
+        if self.settings.mock_llm:
+            section = docs["documents"][0]["section"].rsplit(" > ", 1)[-1]
+            excerpt = docs["documents"][0]["excerpt"]
+            paragraph = excerpt.strip()
+            answer = f"**{section}**\n\n{paragraph}"
+        await self._respond(
+            session_id, interaction_id, channel, answer, docs, started, citation_limit=1 if self.settings.mock_llm else 3
+        )
 
     def _docs_are_safe(self, docs: dict[str, Any]) -> bool:
         documents = docs.get("documents", [])
@@ -651,10 +665,13 @@ class AgentRunner:
         docs: dict[str, Any],
         started: float,
         status: str = "completed",
+        *,
+        citation_limit: int = 3,
     ) -> None:
         await self._step(session_id, interaction_id, AgentState.VERIFY_ANSWER, "completed", "Answer safety verified", channel)
         message_id = uuid4()
-        for citation in docs.get("documents", [])[:3]:
+        citations = [doc for doc in docs.get("documents", []) if doc["score"] >= self.settings.rag_confidence_threshold]
+        for citation in citations[:citation_limit]:
             await self.store.emit(
                 session_id,
                 interaction_id,
@@ -684,7 +701,7 @@ class AgentRunner:
                     "groundedness": {"passed": True, "method": "policy evidence and deterministic rule verification"},
                 }
             )
-        for index, word in enumerate(answer.split()):
+        for index, word in enumerate(re.findall(r"\S+\s*", answer)):
             if interaction_id in self.store.cancelled:
                 raise AgentCancelled
             await self.store.emit(
@@ -694,7 +711,7 @@ class AgentRunner:
                 channel,
                 {
                     "message_id": str(message_id),
-                    "delta": word + " ",
+                    "delta": word,
                     "index": index,
                 },
             )
