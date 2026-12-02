@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir .
 COPY --chown=app:app backend/ .
 COPY --chown=app:app policies/ /app/policies/
 COPY --chown=app:app deploy/prices.json ./deploy/prices.json
+RUN MOCK_LLM=true python -m app.rag.ingest && chown app:app .rag-index.json
 
 USER app
 EXPOSE 10000

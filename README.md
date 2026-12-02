@@ -217,12 +217,27 @@ make ingest
 make dev
 ```
 
-Open `http://localhost:3000`; the API is `http://localhost:8000` and OpenAPI is at `/docs`. `MOCK_LLM=true` is deterministic and needs no keys. For native terminals:
+With the sample `.env`, open `http://localhost:13000`. The API is at `http://localhost:18000` with OpenAPI at `/docs`. `MOCK_LLM=true` is deterministic and needs no keys.
+
+| Variable | Sample value | Used by |
+| --- | --- | --- |
+| `FRONTEND_PORT` | `13000` | Browser-facing Next.js port |
+| `API_PORT` | `18000` | Browser-facing FastAPI port |
+| `POSTGRES_PORT` | `55432` | Host PostgreSQL port for native migration and ingestion |
+| `CORS_ORIGINS_RAW` | `http://localhost:13000` | Backend allowlist for browser origins |
+| `NEXT_PUBLIC_API_URL` | `http://localhost:18000` | Build-time browser URL for HTTP and SSE |
+| `NEXT_PUBLIC_WS_URL` | `ws://localhost:18000` | Build-time browser URL for voice |
+
+When changing a port, update its dependent URLs. Set `DATABASE_URL` to the published PostgreSQL port for native tools. The backend container connects to `db:5432` and its image builds a deterministic mock policy index from the bundled corpus. Compose passes the browser URLs as build arguments and runs the standalone Next.js server. Rebuild the frontend after changing either public URL.
+
+For native terminals:
 
 ```bash
 make backend   # terminal 1
 make frontend  # terminal 2
 ```
+
+To run a browser smoke test against the running Compose stack, run `cd frontend && PLAYWRIGHT_BASE_URL=http://localhost:13000 npm run test:e2e -- -g "refund and service-credit"`.
 
 Set `DEMO_CHAOS_ENABLED=true` to expose the Chaos lab endpoint. Real providers require `MOCK_LLM=false` plus `OPENAI_API_KEY`; provider model names remain configurable. Never place secrets in `NEXT_PUBLIC_*`.
 

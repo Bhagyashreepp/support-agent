@@ -1,13 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 
 async function ask(page: Page, question: string) {
-  await expect(page.locator("footer")).toContainText("online");
   await page.getByRole("textbox", { name: "Message" }).fill(question);
   await page.getByRole("button", { name: "Send message" }).click();
 }
 
 test("refund and service-credit questions use public policy", async ({ page }) => {
   await page.goto("/");
+  await expect(page.locator("footer")).toContainText("online");
   await ask(page, "What is the refund policy?");
   await expect(
     page
@@ -27,6 +27,7 @@ test("refund and service-credit questions use public policy", async ({ page }) =
 
 test("public questions work after an identity request and New chat resets the session", async ({ page }) => {
   await page.goto("/");
+  await expect(page.locator("footer")).toContainText("online");
   await ask(page, "Refund my last invoice");
   await expect(page.getByRole("heading", { name: "Verify your demo account" })).toBeVisible();
   const oldSession = new URL(page.url()).searchParams.get("session");
@@ -44,14 +45,18 @@ test("public questions work after an identity request and New chat resets the se
 });
 test("Pro SLA gives one grounded citation and an answer with no raw markdown headings", async ({ page }) => {
   await page.goto("/");
+  await expect(page.locator("footer")).toContainText("online");
   await ask(page, "What is the Pro SLA?");
   const response = page.locator(".message.assistant");
   await expect(response.locator(".citation")).toHaveCount(1);
   await expect(response.locator(".citation summary")).toContainText(/Pro.*SLA|SLA.*Pro/i);
-  await expect(response.locator(":scope > p").first()).not.toContainText(/##|I found the applicable/);
+  await expect(response.locator("strong")).toHaveText("Response targets");
+  await expect(response).toContainText("4 business hours");
+  await expect(response).not.toContainText("##");
 });
 test("Stop is available during a request and completed steps can be reopened", async ({ page }) => {
   await page.goto("/");
+  await expect(page.locator("footer")).toContainText("online");
   await page.getByRole("textbox", { name: "Message" }).fill("What is the privacy policy?");
   await page.route("**/messages", async (route) => {
     await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
@@ -67,8 +72,9 @@ test("Stop is available during a request and completed steps can be reopened", a
 
 test("Stop cancels the first request while its response ID is in flight", async ({ page }) => {
   await page.goto("/");
+  await expect(page.locator("footer")).toContainText("online");
   await page.getByText("Chaos lab", { exact: true }).click();
-  await page.getByLabel(/slow response/i).check();
+  await page.getByLabel(/slow response/i).click();
   await expect(page.getByRole("status")).toContainText("slow_response");
   await page.route("**/messages", async (route) => {
     const response = await route.fetch();

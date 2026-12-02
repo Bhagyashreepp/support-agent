@@ -2,8 +2,9 @@ import { expect, test } from "@playwright/test";
 
 test("LLM timeout chaos shows fallback and marked observability span", async ({ page }) => {
   await page.goto("/");
+  await expect(page.locator("footer")).toContainText("online");
   await page.getByText("Chaos lab", { exact: true }).click();
-  await page.getByLabel("LLM timeout").check();
+  await page.getByLabel("LLM timeout").click();
   await expect(page.getByRole("status")).toContainText("llm_timeout");
   await page.getByPlaceholder("Ask Acme Support anything…").fill("What is the refund policy?");
   await page.getByRole("button", { name: "Send message" }).click();

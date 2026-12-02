@@ -22,7 +22,10 @@ services:
       dockerfile: backend/Dockerfile
     environment:
       DATABASE_URL: postgresql+asyncpg://support:support@db:5432/support
-      MOCK_LLM: "true"
+      MOCK_LLM: "${MOCK_LLM:-true}"
+      DEMO_CHAOS_ENABLED: "${DEMO_CHAOS_ENABLED:-false}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      CORS_ORIGINS_RAW: "${CORS_ORIGINS_RAW:-http://localhost:${FRONTEND_PORT:-3000}}"
       SESSION_SECRET: local-development-secret-at-least-32-characters
       PORT: "8000"
     ports: ["${API_PORT:-8000}:8000"]
@@ -31,10 +34,11 @@ services:
         condition: service_healthy
   frontend:
     profiles: ["app"]
-    build: ./frontend
-    environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
-      NEXT_PUBLIC_WS_URL: ws://localhost:8000
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: "${NEXT_PUBLIC_API_URL:-http://localhost:${API_PORT:-8000}}"
+        NEXT_PUBLIC_WS_URL: "${NEXT_PUBLIC_WS_URL:-ws://localhost:${API_PORT:-8000}}"
     ports: ["${FRONTEND_PORT:-3000}:3000"]
     depends_on: [backend]
 volumes:

@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("mock refund flow blocks unverified access, verifies, confirms, and restores", async ({ page }) => {
   await page.goto("/");
+  await expect(page.locator("footer")).toContainText("online");
   await expect(page.getByRole("heading", { name: "How can we help?" })).toBeVisible();
   await page.getByRole("button", { name: /Refund my last invoice/ }).click();
   await expect(page.getByRole("heading", { name: "Verify your demo account" })).toBeVisible();

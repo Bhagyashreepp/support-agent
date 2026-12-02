@@ -20,10 +20,15 @@ stop:
 	docker compose --profile app down
 
 backend:
-	cd backend && .venv/bin/uvicorn app.main:app --reload
+	@if [ -f .env ]; then . ./.env; fi; \
+	export CORS_ORIGINS_RAW="$${CORS_ORIGINS_RAW:-http://localhost:$${FRONTEND_PORT:-3000}}"; \
+	cd backend && .venv/bin/uvicorn app.main:app --reload --port "$${API_PORT:-8000}"
 
 frontend:
-	cd frontend && npm run dev
+	@if [ -f .env ]; then . ./.env; fi; \
+	export NEXT_PUBLIC_API_URL="$${NEXT_PUBLIC_API_URL:-http://localhost:$${API_PORT:-8000}}"; \
+	export NEXT_PUBLIC_WS_URL="$${NEXT_PUBLIC_WS_URL:-ws://localhost:$${API_PORT:-8000}}"; \
+	cd frontend && npm run dev -- --port "$${FRONTEND_PORT:-3000}"
 
 test:
 	cd backend && .venv/bin/pytest

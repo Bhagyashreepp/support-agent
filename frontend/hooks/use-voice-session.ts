@@ -93,7 +93,7 @@ export function useVoiceSession(
 
   const connect = useCallback(() => {
     if (!credentials || !enabled) return;
-    const base = API.replace(/^http/, "ws");
+    const base = (process.env.NEXT_PUBLIC_WS_URL || API.replace(/^http/, "ws")).replace(/\/$/, "");
     const ws = new WebSocket(`${base}/api/v1/sessions/${credentials.session_id}/voice`);
     ws.binaryType = "arraybuffer";
     socket.current = ws;
