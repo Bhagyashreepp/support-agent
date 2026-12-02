@@ -10,6 +10,7 @@ An observable, real-time support agent for policy-grounded chat and voice. It sh
 - Public policy questions use citations without identity verification. Account-specific questions and action requests require verification. Unclear requests prompt for clarification. Run the 30-case agent routing evaluation with `cd backend && .venv/bin/python -m app.evals.agent_routing`.
 - Public questions remain available while an account request awaits verification. **New chat** starts a fresh session without the previous conversation or verified identity.
 - Mock public answers quote one relevant policy chunk and cite it only when it meets the configured confidence threshold. Public SLA queries naming a tier use that tier’s SLA.
+- Chat shows **Stop** while a turn is active and displays its final status when it ends. **Live steps** collapse when the turn completes and can be expanded.
 - A multi-step account workflow verifies identity, checks tier and contract, retrieves policy, asks for confirmation, and executes an idempotent simulated action in a fixed safe order.
 - Nineteen versioned policies are ingested with checksums and heading-aware overlap; answers include inspectable citations.
 - Prompt-injection, scope, confidence, and groundedness checks fail closed into a ticketed handoff.

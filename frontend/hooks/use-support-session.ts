@@ -50,7 +50,7 @@ export function useSupportSession() {
   const [facts, setFacts] = useState<SessionFacts>({});
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [error, setError] = useState<FriendlyError | null>(null);
-  const [interactionId, setInteractionId] = useState<string | null>(null);
+  const request = useRef<ReturnType<typeof sendMessage> | null>(null);
   const [lastPrompt, setLastPrompt] = useState("");
   const reconnectAttempt = useRef(0);
   const generation = useRef(0);
@@ -82,7 +82,7 @@ export function useSupportSession() {
     if (fresh) {
       generation.current++;
       sourceRef.current?.close();
-      setInteractionId(null);
+      request.current = null;
       setLastPrompt("");
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -160,8 +160,8 @@ export function useSupportSession() {
         messages: [...current.messages, { id: crypto.randomUUID(), role: "user", channel: "chat", content }],
       }));
       try {
-        const result = await sendMessage(credentials, content);
-        if (generation.current === submittedGeneration) setInteractionId(result.interaction_id);
+        request.current = sendMessage(credentials, content);
+        await request.current;
       } catch (cause) {
         if (generation.current !== submittedGeneration) return;
         const next = friendlyError(cause);
@@ -186,8 +186,16 @@ export function useSupportSession() {
     [credentials],
   );
   const stop = useCallback(async () => {
-    if (credentials && interactionId) await cancelInteraction(credentials, interactionId);
-  }, [credentials, interactionId]);
+    if (!credentials || !request.current) return;
+    const stoppedGeneration = generation.current;
+    try {
+      const { interaction_id } = await request.current;
+      if (generation.current === stoppedGeneration && stateRef.current.busy)
+        await cancelInteraction(credentials, interaction_id);
+    } catch (cause) {
+      if (generation.current === stoppedGeneration) setError(friendlyError(cause));
+    }
+  }, [credentials]);
   const newChat = useCallback(async () => {
     if (starting.current) return;
     starting.current = true;

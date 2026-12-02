@@ -65,6 +65,7 @@ export function Chat({
   const [identity, setIdentity] = useState({ email: "", pin: "" });
   const [followLatest, setFollowLatest] = useState(true);
   const end = useRef<HTMLDivElement>(null);
+  const timeline = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     if (followLatest) end.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, events, followLatest]);
@@ -114,6 +115,17 @@ export function Chat({
         .filter((item): item is NonNullable<typeof item> => Boolean(item)),
     [events],
   );
+  const latestDone = [...events].reverse().find((event) => event.type === "done");
+  const awaitingConfirmation =
+    latestDone?.payload.status === "awaiting_confirmation" &&
+    !events.some((event) => event.sequence > latestDone.sequence && event.type === "confirmation_resolved");
+  const active = busy && !awaitingConfirmation;
+  const hasTools = tools.length > 0;
+  useEffect(() => {
+    if (timeline.current) timeline.current.open = active;
+  }, [active, hasTools]);
+  const status = latestDone?.payload.status;
+
   return (
     <section className="chat-panel" aria-label="Support conversation">
       {connection === "reconnecting" && (
@@ -162,9 +174,9 @@ export function Chat({
             ))}
           </article>
         ))}
-        {tools.length > 0 && (
-          <section className="step-timeline" aria-label="Live step status" aria-live="polite">
-            <h2>Live steps</h2>
+        {hasTools && (
+          <details ref={timeline} className="step-timeline">
+            <summary>Live steps</summary>
             {tools.map(({ start, terminal, progress }) => (
               <details
                 className={`step-row ${terminal?.type === "tool_error" ? "error" : terminal ? "success" : "running"}`}
@@ -210,7 +222,7 @@ export function Chat({
                 </div>
               </details>
             ))}
-          </section>
+          </details>
         )}
         {blocked && (
           <form
@@ -319,12 +331,21 @@ export function Chat({
         <div className="composer-meta">
           <span>AI can make mistakes. Policy citations are shown.</span>
           <div>
-            {busy ? (
+            {!active && status && (
+              <span role="status">
+                {status === "completed"
+                  ? "Done"
+                  : status === "awaiting_confirmation"
+                    ? "Awaiting confirmation"
+                    : status.replace(/^./, (letter) => letter.toUpperCase())}
+              </span>
+            )}
+            {active ? (
               <button type="button" onClick={onStop}>
                 Stop
               </button>
             ) : (
-              <button type="button" onClick={onRegenerate}>
+              <button type="button" disabled={busy} onClick={onRegenerate}>
                 Regenerate
               </button>
             )}

@@ -16,9 +16,11 @@ test("mock refund flow blocks unverified access, verifies, confirms, and restore
   await expect(page.getByLabel("Email")).toHaveValue("priya.pro@example.test");
   await page.getByRole("button", { name: "Verify and continue" }).click();
 
+  await expect(page.getByRole("heading", { name: /Confirm simulated issue refund/i })).toBeVisible();
+  await expect(page.getByText("Awaiting confirmation", { exact: true })).toBeVisible();
+  await page.getByText("Live steps", { exact: true }).click();
   await expect(page.getByText("Verifying identity…")).toBeVisible();
   await expect(page.getByText("Retrieving policy docs…")).toBeVisible();
-  await expect(page.getByRole("heading", { name: /Confirm simulated issue refund/i })).toBeVisible();
   await page.getByRole("button", { name: "Confirm", exact: true }).click();
   await expect(
     page.locator(".message.assistant").getByText(/Refund allowed: Pro, active contract, within 30-day window/),
