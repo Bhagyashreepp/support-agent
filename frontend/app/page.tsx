@@ -24,6 +24,16 @@ export default function Home() {
           {support.facts.verified_identity && (
             <span className="verified-badge">✓ Verified · {support.facts.customer_id}</span>
           )}
+          <button
+            type="button"
+            disabled={support.connection === "connecting"}
+            onClick={() => {
+              voice.stop();
+              void support.newChat();
+            }}
+          >
+            New chat
+          </button>
           <DemoAccounts />
           <ChaosPanel credentials={support.credentials} />
           <HealthIndicator />
@@ -39,6 +49,7 @@ export default function Home() {
       </header>
       <div className="shell">
         <Chat
+          key={support.credentials?.session_id}
           messages={support.messages}
           events={support.events}
           facts={support.facts}
@@ -51,7 +62,11 @@ export default function Home() {
           onRegenerate={() => void support.regenerate()}
           onRetry={() => void support.retry()}
         />
-        <ObservabilityDrawer events={support.events} credentials={support.credentials} />
+        <ObservabilityDrawer
+          key={support.credentials?.session_id}
+          events={support.events}
+          credentials={support.credentials}
+        />
       </div>
       <footer>
         <span>ACME CLOUD · DEMO ENVIRONMENT · {support.connection}</span>

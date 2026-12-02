@@ -82,8 +82,7 @@ export function Chat({
   const confirmations = events.filter((event): event is Confirmation => event.type === "confirmation_required");
   const escalations = events.filter((event) => event.type === "escalation");
   const blocked =
-    [...events].reverse().find((event) => event.type === "done")?.payload.status === "blocked" &&
-    !facts.verified_identity;
+    events.some((event) => event.type === "done" && event.payload.status === "blocked") && !facts.verified_identity;
   const tools = useMemo(
     () =>
       events

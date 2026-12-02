@@ -53,6 +53,8 @@ export function useSupportSession() {
   const [interactionId, setInteractionId] = useState<string | null>(null);
   const [lastPrompt, setLastPrompt] = useState("");
   const reconnectAttempt = useRef(0);
+  const generation = useRef(0);
+  const starting = useRef(false);
   const initialized = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const sourceRef = useRef<EventSource | null>(null);
@@ -76,11 +78,17 @@ export function useSupportSession() {
     const requested = new URL(window.location.href).searchParams.get("session");
     if (requested && saved?.session_id !== requested) saved = null;
     const next = saved ?? (await createSession());
+    const snapshot = await getSession(next);
+    if (fresh) {
+      generation.current++;
+      sourceRef.current?.close();
+      setInteractionId(null);
+      setLastPrompt("");
+    }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     const url = new URL(window.location.href);
     url.searchParams.set("session", next.session_id);
     window.history.replaceState({}, "", url);
-    const snapshot = await getSession(next);
     setFacts(snapshot.facts);
     setState(initialEventState(snapshot.messages.filter((message) => message.role === "user")));
     setCredentials(next);
@@ -142,7 +150,8 @@ export function useSupportSession() {
 
   const submit = useCallback(
     async (content: string) => {
-      if (!credentials || stateRef.current.busy) return;
+      if (!credentials || stateRef.current.busy || starting.current || !content.trim()) return;
+      const submittedGeneration = generation.current;
       setError(null);
       setLastPrompt(content);
       setState((current) => ({
@@ -152,8 +161,9 @@ export function useSupportSession() {
       }));
       try {
         const result = await sendMessage(credentials, content);
-        setInteractionId(result.interaction_id);
+        if (generation.current === submittedGeneration) setInteractionId(result.interaction_id);
       } catch (cause) {
+        if (generation.current !== submittedGeneration) return;
         const next = friendlyError(cause);
         setError(next);
         setState((current) => ({ ...current, busy: false }));
@@ -178,11 +188,23 @@ export function useSupportSession() {
   const stop = useCallback(async () => {
     if (credentials && interactionId) await cancelInteraction(credentials, interactionId);
   }, [credentials, interactionId]);
+  const newChat = useCallback(async () => {
+    if (starting.current) return;
+    starting.current = true;
+    try {
+      await beginSession(true);
+    } catch (cause) {
+      setError(friendlyError(cause));
+      setConnection(credentials ? "online" : "offline");
+    } finally {
+      starting.current = false;
+    }
+  }, [beginSession, credentials]);
   const retry = useCallback(() => {
-    if (error?.kind === "expired") void beginSession(true);
+    if (error?.kind === "expired") void newChat();
     else if (lastPrompt) void submit(lastPrompt);
     else void beginSession();
-  }, [beginSession, error, lastPrompt, submit]);
+  }, [beginSession, error, lastPrompt, newChat, submit]);
   return {
     credentials,
     messages: state.messages,
@@ -195,6 +217,7 @@ export function useSupportSession() {
     confirm,
     stop,
     retry,
+    newChat,
     regenerate: () => submit(lastPrompt),
     consumeEvent,
   };
