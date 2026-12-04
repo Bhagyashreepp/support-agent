@@ -16,10 +16,11 @@ test("refund and service-credit questions use public policy", async ({ page }) =
       .first(),
   ).toBeVisible();
   await ask(page, "How long do service credits take?");
+  await expect(page.locator(".message.assistant").last()).toContainText("does not specify how long");
   await expect(
     page
       .locator(".citation")
-      .getByText(/Service Credit/)
+      .getByText(/Service Credit Policy.*Processing time/)
       .first(),
   ).toBeVisible();
   await expect(page.getByRole("heading", { name: "Verify your demo account" })).toHaveCount(0);
@@ -41,6 +42,9 @@ test("public questions work after an identity request and New chat resets the se
   await expect(page.getByRole("heading", { name: "Verify your demo account" })).toBeVisible();
   await page.getByRole("button", { name: "New chat" }).click();
   await expect(page.getByRole("heading", { name: "How can we help?" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Support conversation" })).toHaveCount(1);
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveCount(1);
+  await expect(page.locator(".message")).toHaveCount(0);
   expect(new URL(page.url()).searchParams.get("session")).not.toBe(oldSession);
 });
 test("Pro SLA gives one grounded citation and an answer with no raw markdown headings", async ({ page }) => {
@@ -79,6 +83,8 @@ test("Stop cancels the first request while its response ID is in flight", async 
   await page.route("**/messages", async (route) => {
     const response = await route.fetch();
     await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(page.getByRole("status").getByText("Stopping…", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeDisabled();
     await route.fulfill({ response });
   });
   await ask(page, "What is the privacy policy?");

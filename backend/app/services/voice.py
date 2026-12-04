@@ -206,7 +206,7 @@ class VoiceConnection:
             self.audio.clear()
             await self.send_event("voice_input_started", {"utterance_id": str(self.utterance_id), "state": self.state})
         elif kind == "speech_end":
-            await self._finish_utterance(data.get("scripted_transcript"))
+            await self._finish_utterance(data.get("scripted_transcript"), data.get("browser_transcript"))
         elif kind == "interrupt":
             await self.cancel_active(max(0, int(data.get("played_through_ms", 0))))
         elif kind == "end_voice":
@@ -230,7 +230,7 @@ class VoiceConnection:
             self.state = VoiceState.IDLE
             return
         self.audio.extend(frame)
-        if self.stt_breaker.allow():
+        if not isinstance(self.stt, MockSTT) and self.stt_breaker.allow():
             try:
                 partial = await self.stt.partial(bytes(self.audio))
                 self.stt_breaker.success()
@@ -252,7 +252,7 @@ class VoiceConnection:
         self.audio.clear()
         self.state = VoiceState.IDLE
 
-    async def _finish_utterance(self, scripted_text: str | None) -> None:
+    async def _finish_utterance(self, scripted_text: str | None, browser_text: object = None) -> None:
         if self.state != VoiceState.LISTENING or self.utterance_id is None:
             await self._error("no_active_utterance", "No active utterance to finish.", "text")
             return
@@ -260,7 +260,13 @@ class VoiceConnection:
             await self._reject_long_utterance()
             return
         await self.send_event("voice_input_stopped", {"utterance_id": str(self.utterance_id), "state": "thinking"})
-        if not self.audio and not scripted_text:
+        if browser_text is not None and (
+            not isinstance(browser_text, str) or not browser_text.strip() or len(browser_text) > 4000
+        ):
+            self.state = VoiceState.IDLE
+            await self._error("invalid_transcript", "Browser transcript was empty or too long. Continue in text chat.", "text")
+            return
+        if not self.audio and not scripted_text and not browser_text:
             self.state = VoiceState.IDLE
             await self._error("empty_utterance", "No speech audio was received.", "web_speech")
             return
@@ -270,9 +276,22 @@ class VoiceConnection:
         generation = self.generation
         audio = bytes(self.audio)
         utterance_id = self.utterance_id
-        self.generation_task = asyncio.create_task(self._transcribe_and_answer(audio, scripted_text, utterance_id, generation))
+        if isinstance(browser_text, str):
+            self.generation_task = asyncio.create_task(self._answer_transcript(browser_text.strip(), utterance_id, generation))
+        else:
+            self.generation_task = asyncio.create_task(
+                self._transcribe_and_answer(audio, scripted_text, utterance_id, generation)
+            )
 
     async def _transcribe_and_answer(self, audio: bytes, scripted_text: str | None, utterance_id: UUID, generation: int) -> None:
+        if isinstance(self.stt, MockSTT) and not scripted_text and not self.store.chaos[self.session_id].enabled("stt_failure"):
+            self.state = VoiceState.IDLE
+            await self._error(
+                "mock_stt_requires_browser",
+                "Mock mode cannot transcribe live audio. Repeat your question using browser speech or type it in chat.",
+                "web_speech",
+            )
+            return
         breaker = self.store.breaker(
             self.session_id, "stt", self.settings.circuit_failure_threshold, self.settings.circuit_recovery_seconds
         )
@@ -301,6 +320,9 @@ class VoiceConnection:
                 "web_speech",
             )
             return
+        await self._answer_transcript(transcript, utterance_id, generation)
+
+    async def _answer_transcript(self, transcript: str, utterance_id: UUID, generation: int) -> None:
         if generation != self.generation:
             return
         self.interaction_id = uuid4()

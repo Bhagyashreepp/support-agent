@@ -52,6 +52,7 @@ export function useSupportSession() {
   const [error, setError] = useState<FriendlyError | null>(null);
   const request = useRef<ReturnType<typeof sendMessage> | null>(null);
   const [lastPrompt, setLastPrompt] = useState("");
+  const [stopping, setStopping] = useState(false);
   const reconnectAttempt = useRef(0);
   const generation = useRef(0);
   const starting = useRef(false);
@@ -63,6 +64,10 @@ export function useSupportSession() {
   const consumeEvent = useCallback((event: SupportEvent) => {
     setState((current) => reduceSupportEvent(current, event));
   }, []);
+
+  useEffect(() => {
+    if (!state.busy) setStopping(false);
+  }, [state.busy]);
 
   const beginSession = useCallback(async (fresh = false) => {
     setConnection("connecting");
@@ -90,7 +95,14 @@ export function useSupportSession() {
     url.searchParams.set("session", next.session_id);
     window.history.replaceState({}, "", url);
     setFacts(snapshot.facts);
-    setState(initialEventState(snapshot.messages.filter((message) => message.role === "user")));
+    // Reserve the saved positions of replies while replay restores their text and citations.
+    setState(
+      initialEventState(
+        snapshot.messages.map((message) =>
+          message.role === "assistant" ? { ...message, content: "", citations: undefined } : message,
+        ),
+      ),
+    );
     setCredentials(next);
   }, []);
 
@@ -186,16 +198,21 @@ export function useSupportSession() {
     [credentials],
   );
   const stop = useCallback(async () => {
-    if (!credentials || !request.current) return;
+    if (!credentials || !request.current || stopping) return;
     const stoppedGeneration = generation.current;
+    const pendingRequest = request.current;
+    setStopping(true);
     try {
-      const { interaction_id } = await request.current;
-      if (generation.current === stoppedGeneration && stateRef.current.busy)
+      const { interaction_id } = await pendingRequest;
+      if (generation.current === stoppedGeneration && request.current === pendingRequest && stateRef.current.busy)
         await cancelInteraction(credentials, interaction_id);
     } catch (cause) {
-      if (generation.current === stoppedGeneration) setError(friendlyError(cause));
+      if (generation.current === stoppedGeneration && request.current === pendingRequest) {
+        setStopping(false);
+        setError(friendlyError(cause));
+      }
     }
-  }, [credentials]);
+  }, [credentials, stopping]);
   const newChat = useCallback(async () => {
     if (starting.current) return;
     starting.current = true;
@@ -221,6 +238,7 @@ export function useSupportSession() {
     connection,
     error,
     busy: state.busy,
+    stopping: state.busy && stopping,
     submit,
     confirm,
     stop,

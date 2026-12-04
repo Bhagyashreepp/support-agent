@@ -138,6 +138,16 @@ def test_voice_chaos_falls_back_and_ends_with_done(mode: str, expected_upstream:
                         saw_error = True
                         break
                 assert saw_error
+                if mode == "stt_failure":
+                    websocket.send_json({"type": "speech_start", "utterance_id": str(uuid4())})
+                    websocket.send_json({"type": "speech_end", "browser_transcript": "What is the refund policy?"})
+                    for _ in range(20):
+                        event = json.loads(websocket.receive_text())
+                        if event["type"] == "voice_transcript_final":
+                            assert event["payload"]["text"] == "What is the refund policy?"
+                            break
+                    else:
+                        pytest.fail("Browser transcript was not accepted during the server STT failure")
             events = store.events[session_id]
             marked = [
                 event

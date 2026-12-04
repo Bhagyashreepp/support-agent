@@ -40,6 +40,11 @@ describe("Chat states", () => {
         ticket_id: "ticket-1",
         handoff_summary: { summary: "Needs review" },
       }),
+      event("tool_start", 5, {
+        tool_call_id: "ticket-call",
+        tool_name: "execute_action",
+        input_summary: { action: "create_ticket" },
+      }),
     ];
     const html = renderToStaticMarkup(
       <Chat
@@ -60,6 +65,7 @@ describe("Chat states", () => {
     expect(html).toContain("Verifying identity");
     expect(html).toContain("Confirm refund");
     expect(html).toContain("SPECIALIST HANDOFF");
+    expect(html).toContain("Creating specialist ticket");
     expect(html).toContain("Connection lost safely");
     expect(html).toContain("&lt;script&gt;");
     expect(html).not.toContain("<script>");

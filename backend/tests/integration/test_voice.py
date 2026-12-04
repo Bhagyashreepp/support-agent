@@ -48,6 +48,22 @@ def _receive_until(websocket, event_type: str, limit: int = 100) -> tuple[dict[s
     raise AssertionError(f"Did not receive {event_type}; saw {kinds}")
 
 
+def test_live_audio_in_mock_mode_requests_browser_speech() -> None:
+    with TestClient(app) as client:
+        session = _session(client)
+        with client.websocket_connect(_path(session)) as websocket:
+            _authenticate(websocket, session)
+            websocket.send_json({"type": "speech_start", "utterance_id": str(uuid4())})
+            _receive_until(websocket, "voice_input_started")
+            websocket.send_bytes(b"\0\0" * 3200)
+            websocket.send_json({"type": "speech_end"})
+            error, kinds, _binary = _receive_until(websocket, "voice_error")
+            assert error["payload"]["code"] == "mock_stt_requires_browser"
+            assert error["payload"]["fallback"] == "web_speech"
+            assert "voice_transcript_partial" not in kinds
+            assert "voice_transcript_final" not in kinds
+
+
 def test_voice_protocol_mock_pipeline_and_replay() -> None:
     with TestClient(app) as client:
         session = _session(client)
@@ -61,7 +77,6 @@ def test_voice_protocol_mock_pipeline_and_replay() -> None:
             assert "voice_audio_chunk" not in kinds
             assert binary == 0
             websocket.send_bytes(b"\0\0" * 3200)
-            assert _json(websocket)["type"] == "voice_transcript_partial"
             websocket.send_json(
                 {"type": "speech_end", "utterance_id": utterance, "scripted_transcript": "What is the refund policy?"}
             )
@@ -76,6 +91,7 @@ def test_voice_protocol_mock_pipeline_and_replay() -> None:
                         completed = event
                         break
             assert "voice_transcript_final" in kinds
+            assert "voice_transcript_partial" not in kinds
             assert "token" in kinds
             assert "voice_response_started" in kinds
             assert "voice_audio_chunk" in kinds

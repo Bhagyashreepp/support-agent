@@ -24,8 +24,9 @@
   top: 3.5rem;
   right: 9rem;
   width: 260px;
-  background: #101720;
-  box-shadow: 0 12px 35px #0009;
+  background: #fff;
+  color: #000;
+  box-shadow: 0 12px 35px #0003;
 }
 .chaos-panel label {
   display: flex;
@@ -37,10 +38,17 @@
 .chaos-panel select {
   max-width: 140px;
 }
+.chaos-panel select,
+.chaos-panel button {
+  border: 1px solid #767676;
+  border-radius: 6px;
+  padding: 0.25rem 0.5rem;
+  background: #fff;
+  color: #000;
+}
 .chaos-panel small {
   display: block;
   margin-top: 0.5rem;
-  color: #9ee6c2;
 }
 .resilience-status {
   padding: 0.75rem;
@@ -418,6 +426,22 @@ header {
 }
 .composer > button:disabled {
   opacity: 0.35;
+}
+.composer > .stop-generation {
+  font-size: 11px;
+  font-weight: 800;
+}
+.generation-status {
+  align-self: center;
+  width: min(760px, calc(100% - 38px));
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--white);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
 }
 .composer-meta {
   position: absolute;

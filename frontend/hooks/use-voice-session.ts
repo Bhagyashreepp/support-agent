@@ -8,6 +8,7 @@ import { voiceStateReducer } from "@/lib/voice/state";
 import { VoiceActivityDetector } from "@/lib/voice/vad";
 
 type SpeechRecognitionEventLike = Event & {
+  resultIndex: number;
   results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }>;
 };
 type Recognition = EventTarget & {
@@ -16,12 +17,19 @@ type Recognition = EventTarget & {
   start(): void;
   stop(): void;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((event: Event & { error: string }) => void) | null;
   onend: (() => void) | null;
 };
 type RecognitionConstructor = new () => Recognition;
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const speechErrors: Record<string, string> = {
+  "not-allowed": "Microphone access was denied. Allow it in the browser and system settings, then retry.",
+  "audio-capture": "The browser could not open the microphone. Check your selected input device.",
+  network: "The browser could not reach its speech recognition service. Retry or continue in text chat.",
+  "service-not-allowed": "The browser blocked its speech recognition service. Continue in text chat.",
+  "no-speech": "The browser did not detect speech. Retry and speak after turning on Browser speech.",
+};
 
 export function useVoiceSession(
   credentials: SessionCredentials | null,
@@ -36,6 +44,7 @@ export function useVoiceSession(
   const [notice, setNotice] = useState("");
   const [micLevel, setMicLevel] = useState(0);
   const [outputLevel, setOutputLevel] = useState(0);
+  const [browserPlaybackId, setBrowserPlaybackId] = useState<string>();
   const socket = useRef<WebSocket>();
   const stream = useRef<MediaStream>();
   const context = useRef<AudioContext>();
@@ -44,7 +53,12 @@ export function useVoiceSession(
   const reconnect = useRef<ReturnType<typeof setTimeout>>();
   const reconnectAttempt = useRef(0);
   const lastSequence = useRef(0);
-  const latestAssistant = useRef("");
+  const mutedRef = useRef(false);
+  const browserInput = useRef(false);
+  const browserPlayback = useRef<SpeechSynthesisUtterance>();
+  const voiceState = useRef(state);
+  voiceState.current = state;
+  const responseMessageId = useRef<string>();
   const activeUtterance = useRef<string>();
   const vad = useRef(
     new VoiceActivityDetector({ startThreshold: 0.025, endThreshold: 0.012, startFrames: 3, endFrames: 20 }),
@@ -55,6 +69,9 @@ export function useVoiceSession(
   }, []);
 
   const webSpeech = useCallback(() => {
+    browserInput.current = true;
+    setFallback(true);
+    if (recognition.current || mutedRef.current || browserPlayback.current) return;
     const speechWindow = window as typeof window & {
       SpeechRecognition?: RecognitionConstructor;
       webkitSpeechRecognition?: RecognitionConstructor;
@@ -62,34 +79,54 @@ export function useVoiceSession(
     const Constructor = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
     if (!Constructor) {
       setNotice("Speech recognition is unavailable. Continue in text chat.");
-      setEnabled(false);
       return;
     }
-    setFallback(true);
     const instance = new Constructor();
     instance.continuous = true;
     instance.interimResults = true;
     instance.onresult = (event) => {
       let interim = "";
-      for (let index = 0; index < event.results.length; index += 1) {
+      if (recognition.current !== instance || mutedRef.current || browserPlayback.current) return;
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
         const result = event.results[index];
         if (result.isFinal) {
           const utteranceId = crypto.randomUUID();
           send({ type: "speech_start", utterance_id: utteranceId });
-          send({ type: "speech_end", utterance_id: utteranceId, scripted_transcript: result[0].transcript });
+          send({ type: "speech_end", utterance_id: utteranceId, browser_transcript: result[0].transcript });
           dispatch({ type: "THINK" });
         } else interim += result[0].transcript;
       }
       setPartial(interim);
     };
-    instance.onerror = () => setNotice("Browser speech recognition failed. Continue in text chat.");
+    instance.onerror = ({ error }) => {
+      recognition.current = undefined;
+      instance.onresult = null;
+      setPartial("");
+      dispatch({ type: "IDLE" });
+      setNotice(
+        Object.hasOwn(speechErrors, error)
+          ? speechErrors[error]
+          : "Browser speech recognition failed. Continue in text chat.",
+      );
+    };
     instance.onend = () => {
-      if (enabled && fallback) instance.start();
+      if (recognition.current === instance && !mutedRef.current) instance.start();
     };
     recognition.current = instance;
     instance.start();
     setNotice("Using browser speech fallback.");
-  }, [enabled, fallback, send]);
+  }, [send]);
+
+  const stopRecognition = useCallback(() => {
+    const instance = recognition.current;
+    recognition.current = undefined;
+    if (instance) {
+      instance.onend = null;
+      instance.onresult = null;
+      instance.onerror = null;
+      instance.stop();
+    }
+  }, []);
 
   const connect = useCallback(() => {
     if (!credentials || !enabled) return;
@@ -100,10 +137,11 @@ export function useVoiceSession(
     ws.onopen = () => {
       ws.send(JSON.stringify({ type: "auth", token: credentials.session_token, after: lastSequence.current }));
       reconnectAttempt.current = 0;
-      setNotice("");
+      setNotice((current) => (current === "Voice connection lost. Reconnecting…" ? "" : current));
     };
     ws.onmessage = (raw) => {
       if (raw.data instanceof ArrayBuffer) {
+        if (recognition.current) return;
         playback.current?.enqueue(raw.data);
         setOutputLevel(0.7);
         window.setTimeout(() => setOutputLevel(0.15), 100);
@@ -118,15 +156,24 @@ export function useVoiceSession(
         setPartial("");
         dispatch({ type: "THINK" });
       }
-      if (event.type === "voice_response_started") dispatch({ type: "SPEAK" });
-      if (event.type === "voice_response_completed") dispatch({ type: "IDLE" });
+      if (event.type === "voice_response_started") {
+        responseMessageId.current = event.payload.message_id;
+        dispatch({ type: "SPEAK" });
+      }
+      if (event.type === "voice_response_completed") {
+        if (recognition.current) setBrowserPlaybackId(responseMessageId.current);
+        dispatch({ type: "IDLE" });
+      }
       if (event.type === "voice_response_interrupted") {
         playback.current?.flush();
         dispatch({ type: "INTERRUPT" });
       }
       if (event.type === "voice_error") {
         setNotice(event.payload.message);
-        if (event.payload.fallback === "web_speech") webSpeech();
+        if (event.payload.code === "tts_unavailable") {
+          dispatch({ type: "IDLE" });
+          setBrowserPlaybackId(responseMessageId.current);
+        } else if (event.payload.fallback === "web_speech") webSpeech();
       }
     };
     ws.onclose = (event) => {
@@ -157,6 +204,7 @@ export function useVoiceSession(
     sink.gain.value = 0;
     worklet.connect(sink).connect(audioContext.destination);
     worklet.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
+      if (mutedRef.current || browserInput.current || browserPlayback.current) return;
       const samples = new Int16Array(event.data);
       let sum = 0;
       for (const sample of samples) sum += (sample / 32768) ** 2;
@@ -164,7 +212,7 @@ export function useVoiceSession(
       setMicLevel(Math.min(1, level * 8));
       const transition = vad.current.update(level);
       if (transition === "start") {
-        if (state === "speaking" || state === "thinking") {
+        if (voiceState.current === "speaking" || voiceState.current === "thinking") {
           send({ type: "interrupt", played_through_ms: playback.current?.playedThroughMs() ?? 0 });
           playback.current?.flush();
         }
@@ -176,16 +224,17 @@ export function useVoiceSession(
         });
         dispatch({ type: "LISTEN" });
       }
-      if (activeUtterance.current && !muted) socket.current?.send(event.data);
+      if (activeUtterance.current && socket.current?.readyState === WebSocket.OPEN) socket.current.send(event.data);
       if (transition === "end" && activeUtterance.current) {
         send({ type: "speech_end", utterance_id: activeUtterance.current });
         activeUtterance.current = undefined;
         dispatch({ type: "THINK" });
       }
     };
-  }, [muted, send, state]);
+  }, [send]);
 
   const start = useCallback(async () => {
+    setNotice("");
     setEnabled(true);
     try {
       await startCapture();
@@ -199,31 +248,72 @@ export function useVoiceSession(
   const stop = useCallback(() => {
     socket.current?.send(JSON.stringify({ type: "end_voice" }));
     socket.current?.close(1000);
-    recognition.current?.stop();
+    stopRecognition();
+    browserPlayback.current = undefined;
+    window.speechSynthesis?.cancel();
     stream.current?.getTracks().forEach((track) => track.stop());
     playback.current?.flush();
     void context.current?.close();
     if (reconnect.current) clearTimeout(reconnect.current);
     vad.current.reset();
+    activeUtterance.current = undefined;
+    responseMessageId.current = undefined;
+    setBrowserPlaybackId(undefined);
+    mutedRef.current = false;
+    browserInput.current = false;
+    setFallback(false);
+    setMuted(false);
     setEnabled(false);
     dispatch({ type: "IDLE" });
-  }, []);
+  }, [stopRecognition]);
 
   useEffect(() => {
     if (enabled) connect();
     return () => socket.current?.close(1000);
-  }, [connect, enabled, fallback]);
+  }, [connect, enabled]);
 
+  const playbackText = messages.find((message) => message.id === browserPlaybackId)?.content;
   useEffect(() => {
-    if (!fallback || !enabled) return;
-    const assistant = [...messages].reverse().find((item) => item.role === "assistant")?.content ?? "";
-    if (!assistant || assistant === latestAssistant.current || !window.speechSynthesis) return;
-    latestAssistant.current = assistant;
+    if (!enabled || !playbackText || !window.speechSynthesis) return;
+    const utterance = new SpeechSynthesisUtterance(playbackText);
+    browserPlayback.current = utterance;
+    stopRecognition();
+    vad.current.reset();
+    setPartial("");
+    dispatch({ type: "SPEAK" });
+    const finish = () => {
+      if (browserPlayback.current !== utterance) return;
+      browserPlayback.current = undefined;
+      dispatch({ type: "IDLE" });
+      if (browserInput.current && !mutedRef.current) webSpeech();
+    };
+    utterance.onend = finish;
+    utterance.onerror = finish;
     window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(new SpeechSynthesisUtterance(assistant));
-  }, [enabled, fallback, messages]);
+    window.speechSynthesis.speak(utterance);
+    return () => {
+      if (browserPlayback.current !== utterance) return;
+      browserPlayback.current = undefined;
+      window.speechSynthesis.cancel();
+    };
+  }, [browserPlaybackId, enabled, playbackText, stopRecognition, webSpeech]);
+
+  const changeMute = useCallback(
+    (value: boolean) => {
+      mutedRef.current = value;
+      setMuted(value);
+      vad.current.reset();
+      activeUtterance.current = undefined;
+      if (value) stopRecognition();
+      else if (fallback) webSpeech();
+    },
+    [fallback, stopRecognition, webSpeech],
+  );
 
   const simulate = useCallback(() => {
+    if (socket.current?.readyState !== WebSocket.OPEN) return;
+    // A scripted turn should never compete with live microphone input.
+    changeMute(true);
     const utteranceId = crypto.randomUUID();
     send({ type: "speech_start", utterance_id: utteranceId });
     send({
@@ -231,15 +321,18 @@ export function useVoiceSession(
       utterance_id: utteranceId,
       scripted_transcript: "I need help with a service credit for an outage",
     });
-  }, [send]);
+  }, [changeMute, send]);
 
   const chooseFallback = useCallback(
     (value: boolean) => {
       setFallback(value);
       if (value) webSpeech();
-      else recognition.current?.stop();
+      else {
+        browserInput.current = false;
+        stopRecognition();
+      }
     },
-    [webSpeech],
+    [stopRecognition, webSpeech],
   );
 
   return {
@@ -254,7 +347,7 @@ export function useVoiceSession(
     start,
     stop,
     simulate,
-    setMuted,
+    setMuted: changeMute,
     setFallback: chooseFallback,
   };
 }

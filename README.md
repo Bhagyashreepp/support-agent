@@ -204,6 +204,20 @@ Open **Demo accounts** in the header, choose an account, then use the inline ver
 
 The exact reviewer walkthrough is [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
 
+**New chat** opens a fresh session in the same chat pane. During generation, **Stop** replaces the send arrow. The composer shows **Stopping…** immediately and **Cancelled** once cancellation is confirmed. After the request ends, the send arrow and **Regenerate** are available again.
+
+Completed confirmation cards stay with their original action response in the transcript, including after refresh.
+The identity form resumes the most recent request that was blocked for verification.
+When a disputed account requests a refund, Live steps shows **Creating specialist ticket…** for the handoff.
+
+**Voice → Simulate** sends one scripted utterance and mutes microphone input until you click **Unmute**. If server speech generation fails, the app plays the reply through browser speech synthesis when available and keeps the reply in chat.
+
+Use **Browser speech** in mock mode to transcribe your own words. If browser recognition fails, the voice panel shows the reason reported by the browser when available. You can continue by typing the question in chat.
+
+The Service Credit Policy distinguishes the Pro request deadline from processing time. The demo policy specifies no fixed review or posting timeline.
+
+During browser speech playback, the app pauses recognition to prevent the assistant's audio from becoming a new question. Recognition resumes after playback if the microphone is unmuted.
+
 ## Local setup
 
 Requirements: Docker Desktop, or Python 3.11 and Node 20.
@@ -254,7 +268,7 @@ Contract tests validate `shared/events/schema.json` against the shared fixtures 
 
 ## Deployment
 
-The root [render.yaml](render.yaml) is the canonical Render Blueprint: it builds the non-root backend image with WebSocket support, provisions PostgreSQL/pgvector, runs migrations, and configures a liveness check. Deploy `frontend/` to Vercel using [frontend/vercel.json](frontend/vercel.json). Hosted voice requires HTTPS/WSS. The production environment table, exact CORS setup, protected post-deploy ingestion command, rate limits, cold starts, database-expiry caveats, and Neon `DATABASE_URL` swap are in [docs/DEPLOY.md](docs/DEPLOY.md).
+The root [render.yaml](render.yaml) is the canonical Render Blueprint: it builds the non-root backend image with WebSocket support, provisions PostgreSQL/pgvector, applies migrations at container startup, and configures a liveness check. Deploy `frontend/` to Vercel using [frontend/vercel.json](frontend/vercel.json). Hosted voice requires HTTPS/WSS. The pre-push checklist, exact CORS setup, protected post-deploy ingestion command, rate limits, cold starts, database-expiry caveats, and Neon `DATABASE_URL` swap are in [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Alternatives considered
 

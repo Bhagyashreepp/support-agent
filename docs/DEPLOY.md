@@ -1,18 +1,25 @@
 # Deployment: Vercel + Render
 
-The canonical Render Blueprint is [`/render.yaml`](../render.yaml). It builds the backend Docker image from the repository root so the image includes the policy corpus and versioned price table, provisions Render PostgreSQL, runs Alembic before deploy, and checks `/api/v1/health/live`. The canonical Vercel project configuration is [`/frontend/vercel.json`](../frontend/vercel.json).
+The canonical Render Blueprint is [`/render.yaml`](../render.yaml). It builds the backend Docker image from the repository root so the image includes the policy corpus and versioned price table, provisions Render PostgreSQL, runs Alembic during container startup, and checks `/api/v1/health/live`. The canonical Vercel project configuration is [`/frontend/vercel.json`](../frontend/vercel.json).
 
 This is a demo deployment. Sessions, replay events, and traces currently use an in-memory runtime adapter, so an API restart clears them. Keep one Render API instance until the SQL repository and cross-instance fan-out are implemented.
+
+## 0. Verify and push to GitHub
+
+1. From the repository root, run `make setup` if dependencies are missing, then `make check`. Run `cd frontend && npm run test:e2e` in a separate terminal with Playwright Chromium installed (`npx playwright install chromium`).
+2. Run `MOCK_LLM=true make eval`. Review any failed cases in `backend/evals/reports/mock-baseline.json` even when the aggregate thresholds pass.
+3. Run `npm audit --omit=dev` from `frontend/`. Resolve the critical Next.js and high PostCSS advisories reported for the current lockfile before deploying publicly. A major framework upgrade requires checking lint, builds, and browser flows again.
+4. Review `git status -sb`, `git diff --check`, and `git diff`. Confirm that `git check-ignore .env` reports `.env` and that `git ls-files '.env*' '*/.env*'` shows only safe example files. Stage the files you intend to publish, review `git diff --cached`, and make a Conventional Commit. Push to your GitHub remote and check the Actions tab for passing CI.
 
 ## 1. Create the Render Blueprint
 
 1. Push the repository to a Git host supported by Render.
 2. In Render, choose **New > Blueprint**, select the repository, and use the repository-root `render.yaml`.
 3. Review the `acme-support-api` web service and `acme-support-db` PostgreSQL database. The API uses a production, non-root Python 3.11 image and listens on Render's `PORT`; Uvicorn supports HTTP/SSE and WebSocket connections.
-4. Before the first deploy, set `CORS_ORIGINS_RAW` to the exact Vercel production origin, for example `https://support.example.com`. Add exact preview origins only when reviewers need them; wildcards fail production startup.
+4. Set `CORS_ORIGINS_RAW` to the exact Vercel production origin if known. If Vercel has yet to assign it, use `https://example.invalid` temporarily and replace it in step 2 below after Vercel assigns the domain. Add exact preview origins only when reviewers need them.
 5. Leave `SESSION_SECRET` and `ADMIN_TOKEN` as generated values. Do not copy either into Vercel or source control.
 6. Leave `MOCK_LLM=true` for the deterministic keyless demo. To use OpenAI, set it to `false` and add `OPENAI_API_KEY` as a secret.
-7. Deploy. The Blueprint's pre-deploy command runs `alembic upgrade head`; readiness remains unhealthy until PostgreSQL has the `vector` extension and the configured provider is usable.
+7. Deploy. The Docker startup command runs `alembic upgrade head` before launching Uvicorn. Render's [pre-deploy command](https://render.com/docs/deploys#pre-deploy-command) requires a paid web service. Check the deploy logs for migration errors and verify readiness below.
 
 The first Alembic migration creates the pgvector extension. The database is private to Render (`ipAllowList: []`). If the selected Render plan no longer offers pgvector or its lifecycle is unsuitable, use Neon as described below.
 
@@ -31,7 +38,7 @@ The first Alembic migration creates the pgvector extension. The database is priv
 | Variable | Service | Required / production value | Secret | Purpose |
 | --- | --- | --- | --- | --- |
 | `ENVIRONMENT` | Render | `production` | No | Enables fail-closed production validation. |
-| `DATABASE_URL` | Render | Blueprint database connection or Neon pooled URL | Yes | PostgreSQL/pgvector connection; `postgresql://` is normalized for asyncpg. |
+| `DATABASE_URL` | Render | Blueprint database connection or Neon direct URL | Yes | PostgreSQL/pgvector connection; `postgresql://` is normalized for asyncpg. |
 | `SESSION_SECRET` | Render | Generated value, 32+ characters | Yes | Signs session tokens; rotation invalidates existing sessions. |
 | `ADMIN_TOKEN` | Render | Generated value, 32+ characters | Yes | Protects ingestion; send only as `X-Admin-Token`. |
 | `CORS_ORIGINS_RAW` | Render | Exact comma-separated Vercel origins | No | Browser origin allowlist; `*` is rejected in production. |
@@ -49,13 +56,7 @@ The remaining tuning variables are documented in `.env.example`. Enter Render se
 
 ## 4. Post-deploy ingestion
 
-After every new database, migration, or policy corpus update, use the Render service shell:
-
-```bash
-cd /app/backend && python -m app.rag.ingest
-```
-
-Alternatively, invoke the protected route from a trusted terminal:
+The Docker build includes the mock retrieval index. To populate the PostgreSQL copy after provisioning a database or deploying a corpus update, invoke the protected route from a trusted terminal with `ADMIN_TOKEN` set locally:
 
 ```bash
 curl --fail-with-body --request POST \
@@ -82,22 +83,22 @@ The first two calls should report healthy/ready. The unauthenticated chaos call 
 
 ## Free-tier caveats
 
-- Free Render web services can spin down after inactivity. The first HTTP or WebSocket connection may take tens of seconds and can time out while the service wakes. Open `/api/v1/health/ready` before a recorded demo and let the UI's reconnect state remain visible.
+- Free Render web services spin down after 15 minutes of inactivity. The first HTTP or WebSocket connection may take tens of seconds and can time out while the service wakes. Open `/api/v1/health/ready` before a recorded demo and let the UI's reconnect state remain visible. See [Render's free hosting limits](https://render.com/docs/free).
 - Provider plan names, limits, and availability can change. Confirm current Render terms before launch; the checked-in `plan: free` is not a guarantee of availability.
-- Free PostgreSQL databases may expire, suspend, or be deleted. Keep policy sources in Git, treat demo data as disposable, and rehearse replacement. Never rely on a free database as the only copy of production data.
+- Free Render PostgreSQL databases expire after 30 days. Keep policy sources in Git and treat demo data as disposable.
 - A service restart clears the current in-memory conversation/session adapter even if PostgreSQL remains available. This limitation is why the Blueprint stays at one instance.
 
 ## Swap Render PostgreSQL for Neon
 
 1. Create a Neon project and database in a region near the Render service.
 2. In Neon's SQL editor run `CREATE EXTENSION IF NOT EXISTS vector;` (the migration also attempts this).
-3. Copy the pooled, TLS-enabled PostgreSQL connection string.
+3. Select the direct connection string for this single API instance and keep TLS enabled. For the SQLAlchemy asyncpg driver, use `?ssl=verify-full` in place of the libpq-style `sslmode` and `channel_binding` parameters.
 4. In the Render API environment, replace `DATABASE_URL` with that Neon URL. Remove the `fromDatabase` binding in a private Blueprint fork if later Blueprint syncs would overwrite it.
 5. Redeploy; the application converts the `postgresql://` prefix for asyncpg.
-6. Run `cd /app/backend && alembic upgrade head`, then run the ingestion command above.
+6. Confirm startup applied the migrations, then run the protected ingestion request above.
 7. Confirm `/api/v1/health/ready` reports `database` and `vector_extension` as `true` before deleting the Render database.
 
-Neon can also suspend compute on free plans, so the first database-backed readiness or ingestion request may be slower. Keep TLS parameters from Neon's supplied URL intact.
+Neon can also suspend compute on free plans, so the first database-backed readiness or ingestion request may be slower.
 
 ## Rollback and recovery
 

@@ -38,6 +38,7 @@ confirmation prompt has completed. Barge-in or echo while that prompt is playing
 
 The development simulator may add `scripted_transcript` to `speech_end`. It is honored by deterministic mock STT only;
 real providers transcribe the audio.
+Browser speech recognition sends its final text as `browser_transcript` on `speech_end`. The server validates it and passes it to the normal voice turn handler independently of the server STT circuit. In mock mode, live audio without a transcript prompts the client to use browser speech.
 
 ## Server event order
 

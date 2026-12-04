@@ -49,13 +49,14 @@ export default function Home() {
       </header>
       <div className="shell">
         <Chat
-          key={support.credentials?.session_id}
+          key={`chat-${support.credentials?.session_id}`}
           messages={support.messages}
           events={support.events}
           facts={support.facts}
           connection={support.connection}
           error={support.error}
           busy={support.busy}
+          stopping={support.stopping}
           onSend={(text) => void support.submit(text)}
           onConfirm={(event, decision) => void support.confirm(event, decision)}
           onStop={() => void support.stop()}
@@ -63,7 +64,7 @@ export default function Home() {
           onRetry={() => void support.retry()}
         />
         <ObservabilityDrawer
-          key={support.credentials?.session_id}
+          key={`drawer-${support.credentials?.session_id}`}
           events={support.events}
           credentials={support.credentials}
         />

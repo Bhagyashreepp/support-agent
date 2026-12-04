@@ -12,6 +12,9 @@ Free is not eligible. Pro may receive 10% of the affected month's subscription f
 ## Exclusions
 Scheduled maintenance, customer configuration, beta features, and force majeure are excluded. Credits are not cash refunds and cannot exceed one month's fee.
 
+## Processing time
+This policy does not specify how long it takes to review a service credit request or apply an approved credit. The 30-day window for Pro customers is the deadline to submit a request. For an update on a specific request, ask Support to check its status.
+
 ## Scope, authority, and evidence
 
 The **Service Credit Policy** governs reliability questions for the **All** scope. This version is active from its effective date until it is superseded or explicitly retired. It applies to customer-facing guidance, internal eligibility review, ticket handoff, and any automated retrieval that cites version 3.0. It does not replace a signed order form, data-processing agreement, mandatory law, or a later policy version.

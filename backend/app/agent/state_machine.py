@@ -241,10 +241,11 @@ class AgentRunner:
             return {"identity": identity, "pin": "••••••"}
         if name == "execute_action":
             params = arguments.get("params", {})
-            return {
-                "action": arguments.get("action"),
-                "amount": params.get("amount", "last invoice") if isinstance(params, dict) else "not supplied",
-            }
+            action = arguments.get("action")
+            summary = {"action": action}
+            if action == "issue_refund" and isinstance(params, dict):
+                summary["amount"] = params.get("amount", "last invoice")
+            return summary
         if name == "fetch_tier_docs":
             return {"tier": arguments.get("tier"), "topic": redact_pii(str(arguments.get("topic", "")))[:120]}
         return {"customer_id": str(arguments.get("customer_id", ""))[-8:]}
@@ -620,11 +621,27 @@ class AgentRunner:
 
     async def _policy_response(self, session_id: UUID, interaction_id: UUID, question: str, channel: str, started: float) -> None:
         sla_tier = re.search(r"\b(free|pro|enterprise)(?: tier| support| tier support)? sla\b", question, re.I)
+        credit_timing = re.search(r"\b(?:service|outage) credits?\b", question, re.I) and re.search(
+            r"\bhow long\b.*\btake\b|\b(?:processing|review) (?:time|timeline)\b|\bwhen\b.*\b(?:appl\w+|post\w+)\b",
+            question,
+            re.I,
+        )
         arguments = {"tier": "free", "topic": question}
         if sla_tier:
             tier = sla_tier.group(1).lower()
             arguments = {"tier": tier, "topic": f"{question} response targets", "policy_id": f"sla-{tier}"}
+        elif credit_timing:
+            arguments = {
+                "tier": "free",
+                "topic": "Service Credit Policy processing time review apply approved credit",
+                "policy_id": "service-credits",
+            }
         docs = await self._tool(session_id, interaction_id, channel, "fetch_tier_docs", arguments)
+        if credit_timing and not sla_tier:
+            docs = {
+                **docs,
+                "documents": [doc for doc in docs["documents"] if doc["section"].endswith(" > Processing time")],
+            }
         if not self._docs_are_safe(docs):
             await self._escalate(
                 session_id,
@@ -636,7 +653,7 @@ class AgentRunner:
             )
             return
         answer = "I found the applicable public support policy."
-        if self.settings.mock_llm:
+        if self.settings.mock_llm or credit_timing:
             section = docs["documents"][0]["section"].rsplit(" > ", 1)[-1]
             excerpt = docs["documents"][0]["excerpt"]
             paragraph = excerpt.strip()
