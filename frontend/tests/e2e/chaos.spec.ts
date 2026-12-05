@@ -124,6 +124,7 @@ test("browser playback pauses recognition and ignores a late echo result", async
     Object.defineProperty(window.speechSynthesis, "speak", {
       value: (utterance: SpeechSynthesisUtterance) => {
         playing = utterance;
+        utterance.dispatchEvent(new Event("start"));
         emit(lateResult, "Echo of the assistant reply");
         document.body.dataset.recognizingDuringPlayback = String(Boolean(recognize));
       },
@@ -148,8 +149,10 @@ test("browser playback pauses recognition and ignores a late echo result", async
   await expect(page.getByText("Using browser speech fallback.")).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("test-speech")));
   await expect(page.locator("body")).toHaveAttribute("data-recognizing-during-playback", "false");
+  await expect(page.locator(".voice-state")).toHaveText("speaking");
   await expect(page.locator(".message.user")).toHaveCount(1);
   await expect(page.locator(".message.user")).toContainText("What is the refund policy?");
   await page.evaluate(() => window.dispatchEvent(new Event("test-playback-end")));
   await expect(page.locator("body")).toHaveAttribute("data-recognizing-after-playback", "true");
+  await expect(page.locator(".voice-state")).toHaveText("idle");
 });

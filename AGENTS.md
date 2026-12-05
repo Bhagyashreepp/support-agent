@@ -4,7 +4,7 @@
 
 This repository is a monorepo for a real-time Customer Support AI Agent.
 
-- `frontend`: Next.js 14 App Router, TypeScript, and Tailwind.
+- `frontend`: Next.js 16 App Router, TypeScript, and Tailwind.
 - `backend`: FastAPI, Python 3.11, async I/O, and Pydantic v2.
 - Data: PostgreSQL with pgvector through Docker Compose.
 - Agent orchestration: a bounded custom state machine; do not introduce an agent framework without explicit approval.
