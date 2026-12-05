@@ -264,7 +264,7 @@ cd backend && .venv/bin/python -m app.evals.chunking_experiment
 cd frontend && npm run test:e2e  # requires running app/browser dependencies
 ```
 
-Contract tests validate `shared/events/schema.json` against the shared fixtures in both languages. Unit/integration coverage includes confirmation and idempotency, cancellation and limits, retries/rate limits/timeouts, half-open recovery, every chaos mode, trace redaction/cost, voice fallback, and barge-in truncation. CI evaluation remains deterministic in mock mode. Real-embedding commands and thresholds are documented in [docs/chunking-experiments.md](docs/chunking-experiments.md).
+Backend pytest builds a temporary mock policy index from the checked-in corpus, so it works from a fresh checkout without keys or a local ingestion step. Contract tests validate `shared/events/schema.json` against the shared fixtures in both languages. Unit/integration coverage includes confirmation and idempotency, cancellation and limits, retries/rate limits/timeouts, half-open recovery, every chaos mode, trace redaction/cost, voice fallback, and barge-in truncation. CI evaluation remains deterministic in mock mode. Real-embedding commands and thresholds are documented in [docs/chunking-experiments.md](docs/chunking-experiments.md).
 
 ## Deployment
 
