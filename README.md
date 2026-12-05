@@ -220,7 +220,7 @@ During browser speech playback, the app pauses recognition to prevent the assist
 
 ## Local setup
 
-Requirements: Docker Desktop, or Python 3.11 and Node 20.
+Requirements: Docker Desktop, or Python 3.11 and Node 24.
 
 ```bash
 cp .env.example .env
@@ -292,7 +292,7 @@ The root [render.yaml](render.yaml) is the canonical Render Blueprint: it builds
 - Mock STT returns scripted speech and mock TTS produces synthetic audio; real-browser codec and acoustic behavior varies.
 - Browser Web Speech support is strongest in Chromium and may use browser-vendor services.
 - Costs are estimates from a checked-in price table, not invoices.
-- The repository pins maintained Next.js 14.x for the brief; a production launch should schedule the framework-major security upgrade and regression pass.
+- The frontend uses Next.js 16 and React 19 and keeps webpack for development and production builds. Run `npm audit --omit=dev` from `frontend/` before hosting a public demo.
 
 ## What I would do with more time
 

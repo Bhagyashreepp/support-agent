@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ApiError,
   cancelInteraction,
@@ -57,17 +57,15 @@ export function useSupportSession() {
   const generation = useRef(0);
   const starting = useRef(false);
   const initialized = useRef(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const sourceRef = useRef<EventSource | null>(null);
   const stateRef = useRef(state);
-  stateRef.current = state;
+  useLayoutEffect(() => {
+    stateRef.current = state;
+  }, [state]);
   const consumeEvent = useCallback((event: SupportEvent) => {
     setState((current) => reduceSupportEvent(current, event));
   }, []);
-
-  useEffect(() => {
-    if (!state.busy) setStopping(false);
-  }, [state.busy]);
 
   const beginSession = useCallback(async (fresh = false) => {
     setConnection("connecting");
@@ -95,6 +93,7 @@ export function useSupportSession() {
     url.searchParams.set("session", next.session_id);
     window.history.replaceState({}, "", url);
     setFacts(snapshot.facts);
+    setStopping(false);
     // Reserve the saved positions of replies while replay restores their text and citations.
     setState(
       initialEventState(
@@ -166,6 +165,7 @@ export function useSupportSession() {
       const submittedGeneration = generation.current;
       setError(null);
       setLastPrompt(content);
+      setStopping(false);
       setState((current) => ({
         ...current,
         busy: true,

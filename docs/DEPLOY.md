@@ -8,7 +8,7 @@ This is a demo deployment. Sessions, replay events, and traces currently use an 
 
 1. From the repository root, run `make setup` if dependencies are missing, then `make check`. Run `cd frontend && npm run test:e2e` in a separate terminal with Playwright Chromium installed (`npx playwright install chromium`).
 2. Run `MOCK_LLM=true make eval`. Review any failed cases in `backend/evals/reports/mock-baseline.json` even when the aggregate thresholds pass.
-3. Run `npm audit --omit=dev` from `frontend/`. Resolve the critical Next.js and high PostCSS advisories reported for the current lockfile before deploying publicly. A major framework upgrade requires checking lint, builds, and browser flows again.
+3. Run `npm audit --omit=dev` from `frontend/` and resolve any remaining production dependency advisories before deploying publicly.
 4. Review `git status -sb`, `git diff --check`, and `git diff`. Confirm that `git check-ignore .env` reports `.env` and that `git ls-files '.env*' '*/.env*'` shows only safe example files. Stage the files you intend to publish, review `git diff --cached`, and make a Conventional Commit. Push to your GitHub remote and check the Actions tab for passing CI.
 
 ## 1. Create the Render Blueprint
@@ -26,7 +26,7 @@ The first Alembic migration creates the pgvector extension. The database is priv
 ## 2. Deploy `frontend/` to Vercel
 
 1. Import the same repository into Vercel.
-2. Set **Root Directory** to `frontend`. Vercel reads `frontend/vercel.json` and runs `npm ci` followed by the Next.js production build.
+2. Set **Root Directory** to `frontend` and **Node.js Version** to `24.x`. Vercel reads `frontend/vercel.json` and runs `npm ci` followed by the Next.js production build.
 3. Configure `NEXT_PUBLIC_API_URL=https://<render-service>.onrender.com`.
 4. Configure `NEXT_PUBLIC_WS_URL=wss://<render-service>.onrender.com`.
 5. Deploy, then copy the final production origin into Render's `CORS_ORIGINS_RAW` and redeploy the API if it changed.

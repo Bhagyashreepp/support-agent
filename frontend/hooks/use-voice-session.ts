@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import type { SessionCredentials } from "@/lib/api/client";
 import { parseSupportEvent } from "@/lib/events/parser";
 import type { Message, SupportEvent } from "@/lib/events/types";
@@ -45,21 +45,23 @@ export function useVoiceSession(
   const [micLevel, setMicLevel] = useState(0);
   const [outputLevel, setOutputLevel] = useState(0);
   const [browserPlaybackId, setBrowserPlaybackId] = useState<string>();
-  const socket = useRef<WebSocket>();
-  const stream = useRef<MediaStream>();
-  const context = useRef<AudioContext>();
-  const playback = useRef<PcmPlaybackQueue>();
-  const recognition = useRef<Recognition>();
-  const reconnect = useRef<ReturnType<typeof setTimeout>>();
+  const socket = useRef<WebSocket>(undefined);
+  const stream = useRef<MediaStream>(undefined);
+  const context = useRef<AudioContext>(undefined);
+  const playback = useRef<PcmPlaybackQueue>(undefined);
+  const recognition = useRef<Recognition>(undefined);
+  const reconnect = useRef<ReturnType<typeof setTimeout>>(undefined);
   const reconnectAttempt = useRef(0);
   const lastSequence = useRef(0);
   const mutedRef = useRef(false);
   const browserInput = useRef(false);
-  const browserPlayback = useRef<SpeechSynthesisUtterance>();
+  const browserPlayback = useRef<SpeechSynthesisUtterance>(undefined);
   const voiceState = useRef(state);
-  voiceState.current = state;
-  const responseMessageId = useRef<string>();
-  const activeUtterance = useRef<string>();
+  useLayoutEffect(() => {
+    voiceState.current = state;
+  }, [state]);
+  const responseMessageId = useRef<string>(undefined);
+  const activeUtterance = useRef<string>(undefined);
   const vad = useRef(
     new VoiceActivityDetector({ startThreshold: 0.025, endThreshold: 0.012, startFrames: 3, endFrames: 20 }),
   );
@@ -128,60 +130,63 @@ export function useVoiceSession(
     }
   }, []);
 
-  const connect = useCallback(() => {
-    if (!credentials || !enabled) return;
-    const base = (process.env.NEXT_PUBLIC_WS_URL || API.replace(/^http/, "ws")).replace(/\/$/, "");
-    const ws = new WebSocket(`${base}/api/v1/sessions/${credentials.session_id}/voice`);
-    ws.binaryType = "arraybuffer";
-    socket.current = ws;
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ type: "auth", token: credentials.session_token, after: lastSequence.current }));
-      reconnectAttempt.current = 0;
-      setNotice((current) => (current === "Voice connection lost. Reconnecting…" ? "" : current));
-    };
-    ws.onmessage = (raw) => {
-      if (raw.data instanceof ArrayBuffer) {
-        if (recognition.current) return;
-        playback.current?.enqueue(raw.data);
-        setOutputLevel(0.7);
-        window.setTimeout(() => setOutputLevel(0.15), 100);
-        return;
-      }
-      const event = parseSupportEvent(String(raw.data));
-      if (!event) return;
-      lastSequence.current = Math.max(lastSequence.current, event.sequence);
-      onEvent(event);
-      if (event.type === "voice_transcript_partial") setPartial(event.payload.text);
-      if (event.type === "voice_transcript_final") {
-        setPartial("");
-        dispatch({ type: "THINK" });
-      }
-      if (event.type === "voice_response_started") {
-        responseMessageId.current = event.payload.message_id;
-        dispatch({ type: "SPEAK" });
-      }
-      if (event.type === "voice_response_completed") {
-        if (recognition.current) setBrowserPlaybackId(responseMessageId.current);
-        dispatch({ type: "IDLE" });
-      }
-      if (event.type === "voice_response_interrupted") {
-        playback.current?.flush();
-        dispatch({ type: "INTERRUPT" });
-      }
-      if (event.type === "voice_error") {
-        setNotice(event.payload.message);
-        if (event.payload.code === "tts_unavailable") {
+  const connect = useCallback(
+    function connectVoice() {
+      if (!credentials || !enabled) return;
+      const base = (process.env.NEXT_PUBLIC_WS_URL || API.replace(/^http/, "ws")).replace(/\/$/, "");
+      const ws = new WebSocket(`${base}/api/v1/sessions/${credentials.session_id}/voice`);
+      ws.binaryType = "arraybuffer";
+      socket.current = ws;
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: "auth", token: credentials.session_token, after: lastSequence.current }));
+        reconnectAttempt.current = 0;
+        setNotice((current) => (current === "Voice connection lost. Reconnecting…" ? "" : current));
+      };
+      ws.onmessage = (raw) => {
+        if (raw.data instanceof ArrayBuffer) {
+          if (recognition.current) return;
+          playback.current?.enqueue(raw.data);
+          setOutputLevel(0.7);
+          window.setTimeout(() => setOutputLevel(0.15), 100);
+          return;
+        }
+        const event = parseSupportEvent(String(raw.data));
+        if (!event) return;
+        lastSequence.current = Math.max(lastSequence.current, event.sequence);
+        onEvent(event);
+        if (event.type === "voice_transcript_partial") setPartial(event.payload.text);
+        if (event.type === "voice_transcript_final") {
+          setPartial("");
+          dispatch({ type: "THINK" });
+        }
+        if (event.type === "voice_response_started") {
+          responseMessageId.current = event.payload.message_id;
+          dispatch({ type: "SPEAK" });
+        }
+        if (event.type === "voice_response_completed") {
+          if (recognition.current) setBrowserPlaybackId(responseMessageId.current);
           dispatch({ type: "IDLE" });
-          setBrowserPlaybackId(responseMessageId.current);
-        } else if (event.payload.fallback === "web_speech") webSpeech();
-      }
-    };
-    ws.onclose = (event) => {
-      if (!enabled || event.code === 1000) return;
-      setNotice("Voice connection lost. Reconnecting…");
-      reconnect.current = setTimeout(connect, Math.min(8000, 500 * 2 ** reconnectAttempt.current++));
-    };
-  }, [credentials, enabled, onEvent, webSpeech]);
+        }
+        if (event.type === "voice_response_interrupted") {
+          playback.current?.flush();
+          dispatch({ type: "INTERRUPT" });
+        }
+        if (event.type === "voice_error") {
+          setNotice(event.payload.message);
+          if (event.payload.code === "tts_unavailable") {
+            dispatch({ type: "IDLE" });
+            setBrowserPlaybackId(responseMessageId.current);
+          } else if (event.payload.fallback === "web_speech") webSpeech();
+        }
+      };
+      ws.onclose = (event) => {
+        if (socket.current !== ws || event.code === 1000) return;
+        setNotice("Voice connection lost. Reconnecting…");
+        reconnect.current = setTimeout(connectVoice, Math.min(8000, 500 * 2 ** reconnectAttempt.current++));
+      };
+    },
+    [credentials, enabled, onEvent, webSpeech],
+  );
 
   const startCapture = useCallback(async () => {
     if (!window.isSecureContext && location.hostname !== "localhost") throw new Error("Voice requires HTTPS.");
@@ -269,7 +274,12 @@ export function useVoiceSession(
 
   useEffect(() => {
     if (enabled) connect();
-    return () => socket.current?.close(1000);
+    return () => {
+      if (reconnect.current) clearTimeout(reconnect.current);
+      const ws = socket.current;
+      socket.current = undefined;
+      ws?.close(1000);
+    };
   }, [connect, enabled]);
 
   const playbackText = messages.find((message) => message.id === browserPlaybackId)?.content;
@@ -279,8 +289,11 @@ export function useVoiceSession(
     browserPlayback.current = utterance;
     stopRecognition();
     vad.current.reset();
-    setPartial("");
-    dispatch({ type: "SPEAK" });
+    utterance.onstart = () => {
+      if (browserPlayback.current !== utterance) return;
+      setPartial("");
+      dispatch({ type: "SPEAK" });
+    };
     const finish = () => {
       if (browserPlayback.current !== utterance) return;
       browserPlayback.current = undefined;
